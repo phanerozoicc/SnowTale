@@ -22,9 +22,15 @@ if arguments.contains("--displays") {
         let number = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
         let width = Int(screen.frame.width * screen.backingScaleFactor)
         let height = Int(screen.frame.height * screen.backingScaleFactor)
+        // Where the Dock is showing, from the strip it keeps out of the visible area (> 20 pt).
+        let visible = screen.visibleFrame
+        let bottom = visible.minY - screen.frame.minY
+        let side = max(visible.minX - screen.frame.minX, screen.frame.maxX - visible.maxX)
+        let dockStrip = bottom > 20 ? "bottom" : (side > 20 ? "side" : "none")
         print("display id=\(number) name=\(screen.localizedName) main=\(number == CGMainDisplayID()) "
             + "points=\(Int(screen.frame.width))x\(Int(screen.frame.height)) pixels=\(width)x\(height) "
-            + "scale=\(screen.backingScaleFactor) maxFPS=\(screen.maximumFramesPerSecond) bounds=\(describe(CGDisplayBounds(number)))")
+            + "scale=\(screen.backingScaleFactor) maxFPS=\(screen.maximumFramesPerSecond) bounds=\(describe(CGDisplayBounds(number))) "
+            + "dockStrip=\(dockStrip)")
     }
     exit(0)
 }

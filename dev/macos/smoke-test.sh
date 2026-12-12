@@ -12,6 +12,7 @@
 # What it checks, from the Window Server's window list (dev/macos/overlay-windows.swift):
 #   * exactly one overlay window per selected display, bounds == that display's frame,
 #     for the selections {all}, {main}, {everything but main}, {unknown id -> all};
+#   * that Dock snow goes to the display the Dock is on;
 #   * switching displays off/on at runtime, rebuilding overlays, pause and resume;
 #   * the sound gate: a forced Santa flyby stays silent unless SNOWTALE_TEST_SOUND=1 is set,
 #     and the music player never starts by itself.
@@ -142,6 +143,20 @@ for id in $ALL; do
     expect_log "overlay created on $(display_name "$id")" "overlay: created on $(display_name "$id") id=$id "
 done
 expect_log "default selection saved as 'all'" "selection: saved display ids []"
+
+# Dock snow, the trees on the Dock and the buddies belong to the display the Dock is on. The app
+# tells it from the Dock frame (Accessibility permission) or, without that, from the strip the Dock
+# keeps free; the probe derives the expected display the same way from NSScreen.visibleFrame.
+expected_dock="$(echo "$DISPLAYS" | awk '/ dockStrip=bottom/{print; exit}')"
+[ -z "$expected_dock" ] && expected_dock="$(echo "$DISPLAYS" | awk '/ dockStrip=side/{print; exit}')"
+[ -z "$expected_dock" ] && expected_dock="$(echo "$DISPLAYS" | awk '/ main=true /{print; exit}')"
+expected_dock_name="$(echo "$expected_dock" | sed -E 's/^display id=[0-9]+ name=(.*) main=.*/\1/')"
+got_dock="$(run_log | grep -o 'dock: on .* — ' | sed -E 's/^dock: on (.*) — $/\1/' | tail -1)"
+if [ -n "$got_dock" ] && [ "$got_dock" = "$expected_dock_name" ]; then
+    ok "Dock snow goes to the display with the Dock ($got_dock)"
+else
+    bad "Dock display: want \"$expected_dock_name\" got \"$got_dock\""
+fi
 
 if [ "$COUNT" -ge 2 ]; then
     for id in $OTHERS; do

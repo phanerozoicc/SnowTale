@@ -245,6 +245,16 @@ struct DisplayInfo: Equatable, CustomStringConvertible {
 
     var pixelSizeLabel: String { "\(Int(pixelSize.width)) × \(Int(pixelSize.height)) 像素" }
 
+    /// The Dock keeps a strip of this display's visible area free (at the bottom, its usual place).
+    /// That tells where the Dock is without its exact frame, which needs the Accessibility
+    /// permission. An auto-hidden Dock leaves no trace.
+    var hasDockAtItsBottom: Bool { visibleFrame.minY - frame.minY > 20 }
+
+    /// Same for a Dock parked at the left or right edge.
+    var hasDockAtItsSide: Bool {
+        max(visibleFrame.minX - frame.minX, frame.maxX - visibleFrame.maxX) > 20
+    }
+
     // MARK: coordinate conversion
 
     /// The main display starts at (0, 0) in both global spaces, with y up in AppKit and y down in
@@ -551,6 +561,8 @@ final class SnowCoordinator {
     private var rebuildWorkItem: DispatchWorkItem?
     private var fullscreenMonitor: Timer?
     private var dockPollAccumulator: CGFloat = 0
+    private var loggedDockHostID: CGDirectDisplayID?
+    private var loggedDockHost = false
     private var windowList: [[String: Any]] = []
     /// Bumped whenever `windowList` is replaced: a scene re-reads it whenever the number changed.
     private(set) var windowListGeneration = 0
@@ -735,22 +747,40 @@ final class SnowCoordinator {
     func pollDock() {
         dockTracker.fetchFrame { [weak self] dockRect, error, trusted in
             guard let self else { return }
-            let hostID = self.dockHostID(for: dockRect, attached: DisplayInfo.current())
+            let attached = DisplayInfo.current()
+            let host = self.dockHost(for: dockRect, attached: attached)
+            if !self.loggedDockHost || self.loggedDockHostID != host.id {
+                self.loggedDockHost = true
+                self.loggedDockHostID = host.id
+                let name = attached.first { $0.id == host.id }?.name ?? "no display"
+                DebugLog.log("dock: on \(name) — \(host.how)")
+            }
             for overlay in self.overlays {
                 overlay.scene.applyDockFrame(dockRect, error: error, trusted: trusted,
-                                             hostsDock: overlay.display.id == hostID)
+                                             hostsDock: overlay.display.id == host.id)
             }
         }
     }
 
-    /// Which display the Dock (global Core Graphics rect) is on. Without a measured frame nothing can
-    /// be said about it, and the main display is where the estimate and the diagnostics go.
-    private func dockHostID(for dockRect: CGRect?, attached: [DisplayInfo]) -> CGDirectDisplayID? {
-        guard let dockRect else { return attached.first?.id }
+    /// Which display the Dock (global Core Graphics rect) is on, and how that was told.
+    private func dockHost(for dockRect: CGRect?, attached: [DisplayInfo]) -> (id: CGDirectDisplayID?, how: String) {
+        guard let dockRect else {
+            // Without the Accessibility permission there is no frame to measure, but the Dock still
+            // keeps a strip of its display free.
+            if let atBottom = attached.first(where: { $0.hasDockAtItsBottom }) {
+                return (atBottom.id, "the display keeps a strip free at its bottom for the Dock")
+            }
+            if let atSide = attached.first(where: { $0.hasDockAtItsSide }) {
+                return (atSide.id, "the display keeps a strip free at its side for the Dock")
+            }
+            return (attached.first?.id, "no trace of the Dock (auto-hidden?); the main display is assumed")
+        }
         let rect = DisplayInfo.appKitRect(fromCoreGraphics: dockRect)
         let host = attached.max { $0.overlap(withGlobal: rect) < $1.overlap(withGlobal: rect) }
-        guard let host, host.overlap(withGlobal: rect) > 0 else { return attached.first?.id }
-        return host.id
+        guard let host, host.overlap(withGlobal: rect) > 0 else {
+            return (attached.first?.id, "the measured Dock frame lies on no display; the main display is assumed")
+        }
+        return (host.id, "Dock frame measured through Accessibility")
     }
 
     // MARK: fullscreen apps, per display

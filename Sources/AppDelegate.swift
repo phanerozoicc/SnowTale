@@ -941,7 +941,10 @@ import SpriteKit
         displaysStack.orientation = .vertical
         displaysStack.alignment = .leading
         displaysStack.spacing = 6.5
-        displaysStack.edgeInsets = NSEdgeInsets(top: 9, left: 10, bottom: 9, right: 10)
+        // 1 pt tighter at the top and bottom than the other cards: with two displays attached the
+        // left column then stays exactly as tall as the right one, and the panel keeps the height
+        // it has on a single-display machine.
+        displaysStack.edgeInsets = NSEdgeInsets(top: 8, left: 10, bottom: 8, right: 10)
         displaysStack.translatesAutoresizingMaskIntoConstraints = false
         displaysCard.addSubview(displaysStack)
         NSLayoutConstraint.activate([
