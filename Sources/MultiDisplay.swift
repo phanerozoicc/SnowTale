@@ -41,6 +41,26 @@ enum LaunchOptions {
     /// top of somebody's desktop cannot swallow their clicks.
     static var testNoInteraction: Bool { env["SNOWTALE_TEST_NO_INTERACT"] == "1" }
 
+    /// `SNOWTALE_TEST_NO_STATUS_ITEM=1`: a test run puts no ❄︎ in the menu bar. A status item of a
+    /// short-lived test copy would sit next to the installed app's own and take the clicks meant
+    /// for its neighbours; the smoke tests drive the copy through `SNOWTALE_TEST_COMMAND_FILE`.
+    static var testNoStatusItem: Bool { env["SNOWTALE_TEST_NO_STATUS_ITEM"] == "1" }
+
+    /// `SNOWTALE_TEST_SNAPSHOT=<dir>`: that many seconds after launch (`SNOWTALE_TEST_SNAPSHOT_DELAY`,
+    /// a list such as "6,25"; default 8) every overlay writes what it renders — its scene, without
+    /// the desktop under it — to `<dir>/scene-<seconds>s-<display id>.png`. It shows a smoke test what
+    /// the displays show without the screen-recording permission `screencapture` needs.
+    static var testSnapshotDirectory: String? {
+        guard let raw = env["SNOWTALE_TEST_SNAPSHOT"], !raw.isEmpty else { return nil }
+        return (raw as NSString).expandingTildeInPath
+    }
+
+    static var testSnapshotDelays: [TimeInterval] {
+        let raw = env["SNOWTALE_TEST_SNAPSHOT_DELAY"] ?? "8"
+        let list = raw.split(separator: ",").compactMap { seconds(String($0).trimmingCharacters(in: .whitespaces)) }
+        return list.isEmpty ? [8] : list.sorted()
+    }
+
     /// `SNOWTALE_TEST_FORCE_SANTA=<seconds>` / `SNOWTALE_TEST_FORCE_DEER=<seconds>`: start a Santa
     /// (chime) or deer-only (bells) flyby that many seconds after launch instead of waiting for the timer.
     static var testSantaDelay: TimeInterval? { seconds(env["SNOWTALE_TEST_FORCE_SANTA"]) }

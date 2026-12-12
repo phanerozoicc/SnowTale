@@ -222,6 +222,13 @@ import SpriteKit
     // MARK: - 菜单栏图标与设置面板
 
     func setupStatusItem() {
+        // Only a smoke-test copy goes without a status item (see LaunchOptions.testNoStatusItem);
+        // every use below reads it optionally, so nothing depends on it existing.
+        guard !LaunchOptions.testNoStatusItem else {
+            DebugLog.log("status item skipped (SNOWTALE_TEST_NO_STATUS_ITEM)")
+            refreshStatusTitle()
+            return
+        }
         statusItem = NSStatusBar.system.statusItem(withLength: 26)
         if let btn = statusItem.button {
             btn.title = ""
@@ -312,15 +319,15 @@ import SpriteKit
         quitItem.target = self
         menu.addItem(quitItem)
         DispatchQueue.main.async { [weak self] in
-            guard let self = self, let btn = self.statusItem.button else { return }
-            self.statusItem.menu = menu
+            guard let self = self, let btn = self.statusItem?.button else { return }
+            self.statusItem?.menu = menu
             btn.performClick(nil)
-            self.statusItem.menu = nil
+            self.statusItem?.menu = nil
         }
     }
 
     func openSettings() {
-        guard let p = settingsPanel, let button = statusItem.button, let bw = button.window else { return }
+        guard let p = settingsPanel, let button = statusItem?.button, let bw = button.window else { return }
         refreshSettingsView()
         p.contentView?.layoutSubtreeIfNeeded()
         if let fit = p.contentView?.fittingSize {
@@ -340,7 +347,7 @@ import SpriteKit
         p.orderFrontRegardless()
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
-            self.statusItem.button?.highlight(self.settingsShown)
+            self.statusItem?.button?.highlight(self.settingsShown)
         }
         statsTimer?.invalidate()
         statsTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -353,10 +360,10 @@ import SpriteKit
     func closeSettings() {
         statsTimer?.invalidate()
         statsTimer = nil
-        statusItem.button?.highlight(false)
+        statusItem?.button?.highlight(false)
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
-            self.statusItem.button?.highlight(self.settingsShown)
+            self.statusItem?.button?.highlight(self.settingsShown)
         }
         guard let p = settingsPanel, p.isVisible else { return }
         p.orderOut(nil)
@@ -1951,6 +1958,47 @@ import SpriteKit
         if let delay = LaunchOptions.testDeerDelay {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 self?.snow.flyReindeer(santa: false, reason: "SNOWTALE_TEST_FORCE_DEER")
+            }
+        }
+        // Pictures of what each display renders, for machines where `screencapture` is not allowed.
+        if let directory = LaunchOptions.testSnapshotDirectory {
+            for delay in LaunchOptions.testSnapshotDelays {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    self?.writeSceneSnapshots(to: directory, after: delay)
+                }
+            }
+        }
+    }
+
+    /// Writes what every overlay renders to `<directory>/scene-<seconds>s-<display id>.png`. It is
+    /// the scene alone: the desktop under the transparent overlay is not part of it.
+    private func writeSceneSnapshots(to directory: String, after delay: TimeInterval) {
+        let dir = URL(fileURLWithPath: directory, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        } catch {
+            DebugLog.log("snapshot: could not create \(directory): \(error)")
+            return
+        }
+        for overlay in snow.overlays {
+            // Sprite Kit renders the scene into a texture on request; drawing the view itself would
+            // not reach what its layer shows.
+            guard let cgImage = overlay.view.texture(from: overlay.scene)?.cgImage() else {
+                DebugLog.log("snapshot: no image from the scene on \(overlay.display.name)")
+                continue
+            }
+            let rep = NSBitmapImageRep(cgImage: cgImage)
+            guard let png = rep.representation(using: .png, properties: [:]) else {
+                DebugLog.log("snapshot: no PNG from the scene on \(overlay.display.name)")
+                continue
+            }
+            let file = dir.appendingPathComponent("scene-\(Int(delay))s-\(overlay.display.id).png")
+            do {
+                try png.write(to: file)
+                DebugLog.log("snapshot: \(overlay.display.name) id=\(overlay.display.id) "
+                             + "\(rep.pixelsWide)×\(rep.pixelsHigh) px, hidden=\(overlay.isHiddenForFullscreen) -> \(file.path)")
+            } catch {
+                DebugLog.log("snapshot: could not write \(file.path): \(error)")
             }
         }
     }

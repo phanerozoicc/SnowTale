@@ -6,8 +6,9 @@
 # Without a binary it builds Sources/*.swift with the upstream compiler flags into
 # SNOWTALE_TEST_WORK (default /tmp/snowtale-verify). Nothing here touches the installed app:
 # every run gets its own lock file (SNOWTALE_LOCK_PATH), keeps its settings in memory
-# (SNOWTALE_TEST_* switches), never takes mouse events (SNOWTALE_TEST_NO_INTERACT), stays silent
-# (SNOWTALE_TEST_MUTE) and is terminated by its own pid — never by process name.
+# (SNOWTALE_TEST_* switches), never takes mouse events (SNOWTALE_TEST_NO_INTERACT), puts no ❄︎ in
+# the menu bar (SNOWTALE_TEST_NO_STATUS_ITEM, so no click meant for a neighbour lands on it), stays
+# silent (SNOWTALE_TEST_MUTE) and is terminated by its own pid — never by process name.
 #
 # What it checks, from the Window Server's window list (dev/macos/overlay-windows.swift):
 #   * exactly one overlay window per selected display, bounds == that display's frame,
@@ -73,6 +74,7 @@ start_app() {
     rm -f "$COMMANDS"
     LOG_START=$(wc -l < "$LOG" | tr -d ' ')
     env SNOWTALE_LOCK_PATH="$WORK/smoke-test.lock" SNOWTALE_DEBUG=1 SNOWTALE_TEST_NO_INTERACT=1 \
+        SNOWTALE_TEST_NO_STATUS_ITEM=1 \
         SNOWTALE_TEST_MUTE=1 SNOWTALE_TEST_COMMAND_FILE="$COMMANDS" "$@" "$APP" >> "$LOG" 2>&1 &
     PID=$!
     sleep "$STEP"
