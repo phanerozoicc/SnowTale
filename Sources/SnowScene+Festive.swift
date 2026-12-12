@@ -35,7 +35,8 @@ extension SnowScene {
         guard Cfg.garlandsEnabled, size.width > 120 else { return }
 
         // 紧贴系统顶部状态栏（菜单栏）正下方分界线挂一条横跨桌面顶部的精致长彩灯（垂坠弧度稍大，柔和优雅）
-        let barBottomY = NSScreen.screens.first?.visibleFrame.maxY ?? (size.height - 28)
+        // The menu bar's lower edge on this display, in scene coordinates.
+        let barBottomY = size.height - (display.frame.maxY - display.visibleFrame.maxY)
         let (barGarland, barBulbs) = makeWindowGarland(width: size.width + 20, sag: 18.0, swagTargetW: 148)
         barGarland.position = CGPoint(x: -10, y: barBottomY)
         barGarland.zPosition = 5.6
@@ -51,7 +52,7 @@ extension SnowScene {
         let amp = 0.22 + Cfg.garlandTwinkle * 0.65
         let musicBoost: CGFloat = HolidayPlayer.shared.isPlaying ? 1.45 : 1.0
 
-        let m = NSEvent.mouseLocation
+        let m = mouseLocation
         let mdx = m.x - lastGarlandMouse.x
         let mMoved = hypot(mdx, m.y - lastGarlandMouse.y) > 1.5
         lastGarlandMouse = m
@@ -108,7 +109,7 @@ extension SnowScene {
             wasMouseInDock = false
             return
         }
-        let m = NSEvent.mouseLocation
+        let m = mouseLocation
         // 光标进入 Dock 图标区（y 覆盖放大后上弹的图标高度，x 覆盖整个 Dock 宽度，排除正拖动雪球/伙伴/圣诞树）
         let inDock = (dragBall == nil && draggedBuddy == nil && draggedTree == nil)
             && m.y >= 0 && m.y <= dr.maxY + 18
@@ -258,12 +259,9 @@ extension SnowScene {
 
     // MARK: 彩蛋动画：偶遇圣诞流星划过夜空
 
-    func stepMeteor(_ dt: CGFloat) {
-        meteorAcc -= dt
-        guard meteorAcc <= 0, !Cfg.saveBattery else { return }
-        meteorAcc = rnd(20, 36)
-
-        let leftToRight = Bool.random()
+    /// Sends one meteor across this display. When it happens is decided once for all displays by
+    /// `TimedEventScheduler`, so the sky over a second screen is not on a different clock.
+    func launchMeteor(leftToRight: Bool) {
         let startX = leftToRight ? rnd(size.width * 0.06, size.width * 0.48) : rnd(size.width * 0.52, size.width * 0.94)
         let startY = rnd(size.height * 0.70, size.height * 0.95)
         let dx: CGFloat = (leftToRight ? 1 : -1) * rnd(320, 500)
@@ -808,7 +806,6 @@ extension SnowScene {
     func startCleanup(force: Bool = false) {
         guard !cleanupActive else { return }
         cleanupActive = true
-        lastSweepT = t
 
         func setupGroundDockOcclusion() -> SKEffectNode? {
             groundOutsideDockCrop?.removeFromParent()
@@ -1449,45 +1446,47 @@ extension SnowScene {
 
     func setSnowOnDock(_ on: Bool) {
         Cfg.snowOnDock = on
-        if !on {
-            if let p = dockPile {
-                release(p, vel: .zero, id: SnowScene.dockID)
-                p.remove()
-                dockPile = nil
-            }
-            if !Cfg.christmasTreesEnabled && !Cfg.dockBuddyEnabled {
-                dockRect = nil
-            }
-            dockIsEstimated = false
-            computeOcclusion()
-            ground?.redraw()
-            onDockStatusChange?()
-        } else {
-            dockAcc = 1.0
+        if on {
+            // The Dock snow returns with the coordinator's next Dock poll.
+            return
         }
+        if let p = dockPile {
+            release(p, vel: .zero, id: SnowScene.dockID)
+            p.remove()
+            dockPile = nil
+        }
+        if !Cfg.christmasTreesEnabled && !Cfg.dockBuddyEnabled {
+            dockRect = nil
+        }
+        dockIsEstimated = false
+        computeOcclusion()
+        ground?.redraw()
+        onDockStatusChange?()
     }
 
     // MARK: Reindeer flyby
 
-    func startReindeer(forceWithSanta: Bool? = nil) {
-        let withSanta = forceWithSanta ?? Cfg.santaWithReindeer
-        if forceWithSanta != nil {
+    /// Flies `flight` across this display. One flight description is shared by every display, so
+    /// they take off together and the sound (played once by the scheduler) matches what is seen.
+    /// A forced flight replaces one that is crossing the sky; otherwise the display must be free.
+    /// Returns whether anything took off.
+    @discardableResult
+    func startReindeer(_ flight: ReindeerFlight, forced: Bool) -> Bool {
+        if forced {
             reindeer?.removeAllActions()
             reindeer?.removeFromParent()
             reindeer = nil
         } else {
-            guard !cleanupActive, reindeer == nil else { return }
+            guard !cleanupActive, reindeer == nil else { return false }
         }
-        lastReindeerT = t
+        let withSanta = flight.withSanta
+        let leftToRight = flight.leftToRight
         let r = makeReindeer(withSanta: withSanta)
-        let leftToRight = Bool.random()
         reindeerDir = leftToRight ? 1 : -1
         santaDropAcc = 0.22
         if withSanta {
-            santaFlightCount += 1
-            // 前五次登场掉礼概率较高，之后平滑递减并无限趋近于 50%
-            let dropChance = 0.50 + 0.48 * pow(0.74, Double(santaFlightCount - 1))
-            santaDropActiveThisFlight = Double.random(in: 0..<1) < dropChance
+            santaFlightCount = flight.santaFlightNumber
+            santaDropActiveThisFlight = flight.santaDropsGifts
         } else {
             santaDropActiveThisFlight = false
         }
@@ -1498,11 +1497,6 @@ extension SnowScene {
         r.zPosition = 600
         world.addChild(r)
         reindeer = r
-        if withSanta {
-            Jingle.shared.playSantaArrival()
-        } else if Cfg.jingle {
-            Jingle.shared.play()
-        }
 
         let fly = SKAction.moveTo(x: leftToRight ? size.width + margin : -margin,
                                   duration: TimeInterval(Cfg.reindeerFlightDuration))
@@ -1515,6 +1509,7 @@ extension SnowScene {
             r.removeFromParent()
             if self.reindeer === r { self.reindeer = nil }
         }]))
+        return true
     }
 
     func makeReindeer(withSanta: Bool) -> SKNode {

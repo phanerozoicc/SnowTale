@@ -473,51 +473,39 @@ final class AuroraClockOverlayView: NSView {
     }
 }
 
+/// The aurora screensaver: one window per attached display, so no desktop stays visible next to it.
+/// The clock is shown on the main display only, as before.
 @MainActor final class AuroraScreensaverController {
-    private var panel: NSPanel?
+    private struct AuroraLayer {
+        let panel: NSPanel
+        let clock: AuroraClockOverlayView?
+    }
+
+    private var layers: [AuroraLayer] = []
     private var clockOverlay: AuroraClockOverlayView?
     private var clockTimer: Timer?
     private var eventMonitors: [Any] = []
     private var startMouse = CGPoint.zero
     private var openTime: TimeInterval = 0
     private var cursorHidden = false
-    var isActive: Bool { panel != nil }
+    var isActive: Bool { !layers.isEmpty }
 
     func start() {
-        guard panel == nil, let screen = NSScreen.screens.first else { return }
-        let p = NSPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
-                        backing: .buffered, defer: false)
-        p.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 5)
-        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-        p.isOpaque = true
-        p.backgroundColor = .black
-        p.alphaValue = 0
+        guard layers.isEmpty else { return }
+        let screens = DisplayInfo.current()
+        guard !screens.isEmpty else { return }
 
-        let container = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
-        let sk = SKView(frame: container.bounds)
-        sk.autoresizingMask = [.width, .height]
-        sk.preferredFramesPerSecond = 60
-        let sc = AuroraScreensaverScene(size: screen.frame.size)
-        sc.scaleMode = .resizeFill
-        sk.presentScene(sc)
-        container.addSubview(sk)
+        var opened: [AuroraLayer] = []
+        for display in screens {
+            let layer = makeLayer(on: display)
+            opened.append(layer)
+            if display.isMain { clockOverlay = layer.clock }
+        }
+        layers = opened
+        DebugLog.log("aurora screensaver: covering \(layers.count) display(s)")
 
-        let overlay = AuroraClockOverlayView(frame: container.bounds)
-        container.addSubview(overlay)
-        NSLayoutConstraint.activate([
-            overlay.topAnchor.constraint(equalTo: container.topAnchor),
-            overlay.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            overlay.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            overlay.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-        ])
-        clockOverlay = overlay
         clockTimer?.invalidate()
         clockTimer = Timer.scheduledTimer(timeInterval: 1.0, target: self, selector: #selector(tickClock), userInfo: nil, repeats: true)
-
-        p.contentView = container
-        p.setFrame(screen.frame, display: true)
-        p.orderFrontRegardless()
-        panel = p
         startMouse = NSEvent.mouseLocation
         openTime = CACurrentMediaTime()
         if !cursorHidden {
@@ -525,9 +513,11 @@ final class AuroraClockOverlayView: NSView {
             cursorHidden = true
         }
 
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.45
-            p.animator().alphaValue = 1.0
+        for layer in layers {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.45
+                layer.panel.animator().alphaValue = 1.0
+            }
         }
 
         let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDown, .rightMouseDown, .keyDown]
@@ -538,6 +528,45 @@ final class AuroraClockOverlayView: NSView {
             self?.handleExitEvent(ev)
             return nil
         }) { eventMonitors.append(lm) }
+    }
+
+    private func makeLayer(on display: DisplayInfo) -> AuroraLayer {
+        let p = NSPanel(contentRect: display.frame, styleMask: [.borderless, .nonactivatingPanel],
+                        backing: .buffered, defer: false)
+        // Closed explicitly in `stop()`; under ARC a window must not release itself as well.
+        p.isReleasedWhenClosed = false
+        p.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 5)
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        p.isOpaque = true
+        p.backgroundColor = .black
+        p.alphaValue = 0
+
+        let container = NSView(frame: NSRect(origin: .zero, size: display.frame.size))
+        let sk = SKView(frame: container.bounds)
+        sk.autoresizingMask = [.width, .height]
+        sk.preferredFramesPerSecond = 60
+        let sc = AuroraScreensaverScene(size: display.frame.size)
+        sc.scaleMode = .resizeFill
+        sk.presentScene(sc)
+        container.addSubview(sk)
+
+        var clock: AuroraClockOverlayView? = nil
+        if display.isMain {
+            let overlay = AuroraClockOverlayView(frame: container.bounds)
+            container.addSubview(overlay)
+            NSLayoutConstraint.activate([
+                overlay.topAnchor.constraint(equalTo: container.topAnchor),
+                overlay.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+                overlay.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                overlay.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            ])
+            clock = overlay
+        }
+
+        p.contentView = container
+        p.setFrame(display.frame, display: true)
+        p.orderFrontRegardless()
+        return AuroraLayer(panel: p, clock: clock)
     }
 
     @objc private func tickClock() {
@@ -563,16 +592,21 @@ final class AuroraClockOverlayView: NSView {
         clockOverlay = nil
         for m in eventMonitors { NSEvent.removeMonitor(m) }
         eventMonitors.removeAll()
-        guard let p = panel else { return }
-        panel = nil
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.28
-            p.animator().alphaValue = 0
-        }, completionHandler: {
-            Task { @MainActor in
-                p.contentView?.subviews.compactMap { $0 as? SKView }.forEach { $0.isPaused = true }
-                p.orderOut(nil)
-            }
-        })
+        let closing = layers
+        layers = []
+        // Each window fades out on its own and is then closed for good.
+        for layer in closing {
+            let p = layer.panel
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.28
+                p.animator().alphaValue = 0
+            }, completionHandler: {
+                Task { @MainActor in
+                    p.contentView?.subviews.compactMap { $0 as? SKView }.forEach { $0.isPaused = true }
+                    p.orderOut(nil)
+                    p.close()
+                }
+            })
+        }
     }
 }

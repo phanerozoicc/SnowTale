@@ -123,6 +123,8 @@ enum Cfg {
 
     func flush() {
         guard dirty else { return }
+        // A smoke-test run (`SNOWTALE_TEST_*`) keeps its numbers to itself.
+        guard !LaunchOptions.isTestRun else { return }
         dirty = false
         lastFlush = CACurrentMediaTime()
         let ud = UserDefaults.standard
@@ -174,6 +176,21 @@ private let dynamicCoreDockGetOrientation: CoreDockGetOrientationFn? = {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    private static var autoHideCheckedAt: CFTimeInterval = 0
+    private static var autoHideEnabled = false
+
+    /// 「自动隐藏程序坞」 in System Settings. The Dock then slides away until the pointer touches the
+    /// bottom edge. Every Dock poll asks this, so the preference is read at most twice a second.
+    static func isAutoHideEnabled() -> Bool {
+        let now = CACurrentMediaTime()
+        if now - autoHideCheckedAt > 0.5 {
+            autoHideCheckedAt = now
+            let value = CFPreferencesCopyAppValue("autohide" as CFString, "com.apple.dock" as CFString)
+            autoHideEnabled = (value as? NSNumber)?.boolValue ?? false
+        }
+        return autoHideEnabled
     }
 
     /// Asynchronously query the Dock icon area frame so Accessibility IPC never blocks the 60fps main loop.

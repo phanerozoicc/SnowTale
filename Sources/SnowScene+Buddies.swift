@@ -4,17 +4,11 @@ import SpriteKit
 extension SnowScene {
     // MARK: - 圣诞桌面卡通伙伴群（6 位原创角色：小萌狗 / 小企鹅 / 小麋鹿 / 姜饼人 / 北极熊 / 小精灵）
 
+    /// The buddies are Dock buddies: only the display that shows the Dock has them.
     func setupBuddiesIfNeeded() {
         while Cfg.buddyCounts.count < BuddyKind.allCases.count { Cfg.buddyCounts.append(1) }
-        if !Cfg.dockBuddyEnabled {
-            for b in buddies {
-                b.ladderNode?.removeFromParent()
-                b.parachuteNode?.removeFromParent()
-                b.root.removeAllActions()
-                b.root.removeFromParent()
-            }
-            buddies.removeAll()
-            draggedBuddy = nil
+        if !Cfg.dockBuddyEnabled || !hostsDock {
+            removeAllBuddies()
             return
         }
         guard buddies.isEmpty else { return }
@@ -26,6 +20,27 @@ extension SnowScene {
             for nth in 0..<cnt {
                 spawnSingleBuddy(kind: kind, nth: nth, animatePop: false)
             }
+        }
+    }
+
+    private func removeAllBuddies() {
+        for b in buddies {
+            b.ladderNode?.removeFromParent()
+            b.parachuteNode?.removeFromParent()
+            b.root.removeAllActions()
+            b.root.removeFromParent()
+        }
+        buddies.removeAll()
+        draggedBuddy = nil
+    }
+
+    /// The Dock turned up on this display or left it (Dock position setting, display unplugged):
+    /// what belongs to the Dock follows it.
+    func buddiesFollowDock(_ hosted: Bool) {
+        if hosted {
+            setupBuddiesIfNeeded()
+        } else {
+            removeAllBuddies()
         }
     }
 
@@ -971,9 +986,9 @@ extension SnowScene {
     }
 
     func stepBuddies(_ dt: CGFloat) {
-        guard Cfg.dockBuddyEnabled else { return }
+        guard Cfg.dockBuddyEnabled, hostsDock else { return }
         setupBuddiesIfNeeded()
-        let m = NSEvent.mouseLocation
+        let m = mouseLocation
 
         for b in buddies {
             if b.jellyWobbleT > 0 { b.jellyWobbleT = max(0, b.jellyWobbleT - dt) }

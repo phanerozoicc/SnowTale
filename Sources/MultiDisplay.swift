@@ -1,0 +1,893 @@
+import AppKit
+import CoreGraphics
+import QuartzCore
+import SpriteKit
+
+// MARK: - Development diagnostics and test switches
+
+/// Opt-in stderr logging used by the smoke tests in `dev/macos/`; silent in normal runs.
+/// Enable with `SNOWTALE_DEBUG=1`.
+enum DebugLog {
+    private static let enabled = ProcessInfo.processInfo.environment["SNOWTALE_DEBUG"] == "1"
+
+    static func log(_ message: @autoclosure () -> String) {
+        guard enabled else { return }
+        let uptime = String(format: "%.2f", ProcessInfo.processInfo.systemUptime)
+        try? FileHandle.standardError.write(contentsOf: Data("[wic +\(uptime)s] \(message())\n".utf8))
+    }
+}
+
+/// Environment switches for development and smoke tests. None of them changes a normal launch.
+enum LaunchOptions {
+    private static var env: [String: String] { ProcessInfo.processInfo.environment }
+
+    /// Single-instance lock file. `SNOWTALE_LOCK_PATH` lets a freshly built test binary run
+    /// next to the installed app (which owns the default lock).
+    static var lockPath: String {
+        env["SNOWTALE_LOCK_PATH"] ?? "/tmp/winter-is-coming.\(getuid()).lock"
+    }
+
+    /// `SNOWTALE_TEST_SELECT="id1,id2"`: start with this display selection instead of the saved one.
+    static var testDisplaySelection: [CGDirectDisplayID]? {
+        guard let raw = env["SNOWTALE_TEST_SELECT"], !raw.isEmpty else { return nil }
+        let ids = raw.split(separator: ",").compactMap { UInt32($0.trimmingCharacters(in: .whitespaces)) }
+        return ids.isEmpty ? nil : ids
+    }
+
+    /// `SNOWTALE_TEST_SOUND=1`: start with sound effects switched on, for this run only.
+    static var testSoundEnabled: Bool { env["SNOWTALE_TEST_SOUND"] == "1" }
+
+    /// `SNOWTALE_TEST_NO_INTERACT=1`: overlays never take mouse events, so a test run that sits on
+    /// top of somebody's desktop cannot swallow their clicks.
+    static var testNoInteraction: Bool { env["SNOWTALE_TEST_NO_INTERACT"] == "1" }
+
+    /// `SNOWTALE_TEST_FORCE_SANTA=<seconds>` / `SNOWTALE_TEST_FORCE_DEER=<seconds>`: start a Santa
+    /// (chime) or deer-only (bells) flyby that many seconds after launch instead of waiting for the timer.
+    static var testSantaDelay: TimeInterval? { seconds(env["SNOWTALE_TEST_FORCE_SANTA"]) }
+    static var testDeerDelay: TimeInterval? { seconds(env["SNOWTALE_TEST_FORCE_DEER"]) }
+
+    /// `SNOWTALE_TEST_MUTE=1`: sound effects run through a silent mixer and music through a silent
+    /// player, so a smoke test proves the sound gate without making noise on somebody's desk.
+    static var testMuted: Bool { env["SNOWTALE_TEST_MUTE"] == "1" }
+
+    /// `SNOWTALE_TEST_COMMAND_FILE=<path>`: lets a smoke test drive the running app through a file
+    /// instead of clicking its UI (which would need the user's mouse). See `TestCommand`.
+    static var testCommandFile: String? { env["SNOWTALE_TEST_COMMAND_FILE"] }
+
+    /// True whenever any `SNOWTALE_TEST_*` switch is set: such a run must not leave anything behind.
+    static var isTestRun: Bool { env.keys.contains { $0.hasPrefix("SNOWTALE_TEST_") } }
+
+    private static func seconds(_ raw: String?) -> TimeInterval? {
+        guard let raw, let value = TimeInterval(raw), value >= 0 else { return nil }
+        return value
+    }
+}
+
+/// Settings that survive a relaunch. Everything else in `Cfg` keeps its upstream per-launch defaults.
+@MainActor
+enum Persisted {
+    /// "🔔 音效" — synthesized Santa chime and reindeer bells. Off until the user opts in.
+    static let soundEffectsKey = "wic_sound_effects_enabled"
+    /// `[Int]` of `CGDirectDisplayID`s that should get snow; missing or unmatched = every display.
+    static let selectedDisplayIDsKey = "wic_selected_display_ids"
+
+    private static let defaults: UserDefaults = .standard
+    /// Where a test run keeps its settings instead of the user's preferences (see `write`).
+    private static var testOverrides: [String: Any] = [:]
+
+    /// False whenever the key is missing: no sound until the user switches it on.
+    static var soundEffectsEnabled: Bool {
+        get { (read(soundEffectsKey) as? Bool) ?? false }
+        set { write(newValue, to: soundEffectsKey) }
+    }
+
+    static func selectedDisplayIDs() -> [CGDirectDisplayID] {
+        (read(selectedDisplayIDsKey) as? [Int] ?? []).compactMap { $0 >= 0 ? CGDirectDisplayID($0) : nil }
+    }
+
+    static func setSelectedDisplayIDs(_ ids: [CGDirectDisplayID]) {
+        write(ids.map(Int.init), to: selectedDisplayIDsKey)
+    }
+
+    /// Applies the `SNOWTALE_TEST_*` overrides for this process only.
+    static func applyTestOverrides() {
+        if LaunchOptions.testSoundEnabled { testOverrides[soundEffectsKey] = true }
+        if let ids = LaunchOptions.testDisplaySelection { testOverrides[selectedDisplayIDsKey] = ids.map(Int.init) }
+        if !testOverrides.isEmpty {
+            DebugLog.log("test overrides active: \(testOverrides.keys.sorted().joined(separator: ", "))")
+        }
+    }
+
+    private static func read(_ key: String) -> Any? {
+        testOverrides[key] ?? defaults.object(forKey: key)
+    }
+
+    /// A test run keeps its settings in memory, so it never writes to the user's preferences.
+    private static func write(_ value: Any?, to key: String) {
+        guard !LaunchOptions.isTestRun else {
+            testOverrides[key] = value
+            return
+        }
+        defaults.set(value, forKey: key)
+    }
+}
+
+/// Commands a smoke test can send to a running copy through `SNOWTALE_TEST_COMMAND_FILE`: the last
+/// non-empty line of the file is carried out whenever the file changes.
+enum TestCommand: Equatable {
+    /// `select=<id,id>`: exactly these displays get snow.
+    case select([CGDirectDisplayID])
+    /// `toggle=<id>`: check or uncheck one display, like the card's switch does.
+    case toggle(CGDirectDisplayID)
+    /// `rebuild`: act as if the screen parameters had changed.
+    case rebuild
+    /// `pause` / `resume`: ⏸ 暂停.
+    case pause, resume
+    /// `santa` / `deer`: 🎅 圣诞老人驾临 / 🦌 放飞.
+    case santa, deer
+    /// `sweep`: 🚜 立即铲雪.
+    case sweep
+    /// `sound=on` / `sound=off`: 🔔 音效.
+    case sound(Bool)
+    /// `aurora`: 🎄 圣诞屏保.
+    /// `jingle=on` / `jingle=off`: 🔔 铃 (bells on deer-only flights).
+    case jingle(Bool)
+    case aurora
+
+    init?(line: String) {
+        let parts = line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+        switch (parts.first, parts.count > 1 ? parts[1] : nil) {
+        case ("select", let arg?): self = .select(arg.split(separator: ",").compactMap { UInt32($0) })
+        case ("toggle", let arg?): guard let id = UInt32(arg) else { return nil }; self = .toggle(id)
+        case ("rebuild", nil): self = .rebuild
+        case ("pause", nil): self = .pause
+        case ("resume", nil): self = .resume
+        case ("santa", nil): self = .santa
+        case ("deer", nil): self = .deer
+        case ("sweep", nil): self = .sweep
+        case ("sound", "on"): self = .sound(true)
+        case ("sound", "off"): self = .sound(false)
+        case ("aurora", nil): self = .aurora
+        case ("jingle", "on"): self = .jingle(true)
+        case ("jingle", "off"): self = .jingle(false)
+        default: return nil
+        }
+    }
+}
+
+/// Watches the `SNOWTALE_TEST_COMMAND_FILE` and reports each new command once. Inactive unless the
+/// variable is set, so a normal launch has no timer for this at all.
+@MainActor
+final class TestCommandListener {
+    private let path: String
+    private let handler: (TestCommand) -> Void
+    private var timer: Timer?
+    private var lastStamp = ""
+
+    init?(handler: @escaping (TestCommand) -> Void) {
+        guard let path = LaunchOptions.testCommandFile else { return nil }
+        self.path = path
+        self.handler = handler
+        let timer = Timer(timeInterval: 0.4, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.poll() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+        DebugLog.log("test command file: \(path)")
+    }
+
+    deinit {
+        timer?.invalidate()
+    }
+
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    private func poll() {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+              let text = try? String(contentsOfFile: path, encoding: .utf8) else { return }
+        let stamp = "\(attrs[.modificationDate] as? Date ?? .distantPast) \(text.hashValue)"
+        guard stamp != lastStamp else { return }
+        lastStamp = stamp
+        guard let line = text.split(whereSeparator: \.isNewline).last, let command = TestCommand(line: String(line)) else { return }
+        DebugLog.log("test command: \(line)")
+        handler(command)
+    }
+}
+
+// MARK: - Displays and coordinates
+
+/// One attached display, and the single place that converts between the three coordinate spaces in play:
+/// scene-local (origin = bottom-left of THIS display — all SnowScene math), global AppKit
+/// (origin = bottom-left of the main display — NSEvent.mouseLocation, window frames) and global
+/// Core Graphics (origin = TOP-left of the main display — CGWindowList bounds, CoreDockGetRect).
+struct DisplayInfo: Equatable, CustomStringConvertible {
+    let id: CGDirectDisplayID
+    let name: String
+    /// Global AppKit coordinates.
+    let frame: CGRect
+    /// `frame` minus the menu bar and the Dock.
+    let visibleFrame: CGRect
+    let backingScaleFactor: CGFloat
+    let isMain: Bool
+
+    @MainActor
+    static func current() -> [DisplayInfo] {
+        let screens = NSScreen.screens
+        return screens.compactMap { DisplayInfo(screen: $0, isMain: $0 === screens.first) }
+    }
+
+    @MainActor
+    init(screen: NSScreen, isMain: Bool) {
+        // A screen always carries its CGDirectDisplayID; 0 (which is no display) if a future macOS drops it.
+        let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+        id = number?.uint32Value ?? 0
+        name = screen.localizedName
+        frame = screen.frame
+        visibleFrame = screen.visibleFrame
+        backingScaleFactor = screen.backingScaleFactor
+        self.isMain = isMain
+    }
+
+    var description: String {
+        "\(name) (id \(id)) frame=\(frame) scale=\(backingScaleFactor)"
+    }
+
+    /// Pixels the display is rendered at (points × backing scale).
+    var pixelSize: CGSize {
+        CGSize(width: (frame.width * backingScaleFactor).rounded(),
+               height: (frame.height * backingScaleFactor).rounded())
+    }
+
+    var displayName: String { isMain ? "\(name)（主显示器）" : name }
+
+    var pixelSizeLabel: String { "\(Int(pixelSize.width)) × \(Int(pixelSize.height)) 像素" }
+
+    // MARK: coordinate conversion
+
+    /// The main display starts at (0, 0) in both global spaces, with y up in AppKit and y down in
+    /// Core Graphics — so this height is the flip distance between the two.
+    private static var mainDisplayHeight: CGFloat { CGDisplayBounds(CGMainDisplayID()).height }
+
+    /// Global AppKit point → scene-local point.
+    func localPoint(fromGlobal p: CGPoint) -> CGPoint {
+        CGPoint(x: p.x - frame.minX, y: p.y - frame.minY)
+    }
+
+    /// Scene-local point → global AppKit point.
+    func globalPoint(fromLocal p: CGPoint) -> CGPoint {
+        CGPoint(x: p.x + frame.minX, y: p.y + frame.minY)
+    }
+
+    /// Global AppKit rect → scene-local rect.
+    func localRect(fromGlobal r: CGRect) -> CGRect {
+        CGRect(origin: localPoint(fromGlobal: r.origin), size: r.size)
+    }
+
+    /// Scene-local rect → global AppKit rect.
+    func globalRect(fromLocal r: CGRect) -> CGRect {
+        CGRect(origin: globalPoint(fromLocal: r.origin), size: r.size)
+    }
+
+    /// Global Core Graphics rect (top-left origin) → global AppKit rect (bottom-left origin).
+    static func appKitRect(fromCoreGraphics r: CGRect) -> CGRect {
+        CGRect(x: r.minX, y: mainDisplayHeight - r.maxY, width: r.width, height: r.height)
+    }
+
+    /// Global Core Graphics rect (top-left origin) → scene-local rect.
+    func localRect(fromCoreGraphics r: CGRect) -> CGRect {
+        localRect(fromGlobal: Self.appKitRect(fromCoreGraphics: r))
+    }
+
+    /// This display's bounds in global Core Graphics coordinates, for intersecting CGWindowList bounds.
+    var coreGraphicsBounds: CGRect { CGDisplayBounds(id) }
+
+    /// Area of `r` (global AppKit) that lies on this display.
+    func overlap(withGlobal r: CGRect) -> CGFloat {
+        let shared = r.intersection(frame)
+        return shared.isNull ? 0 : shared.width * shared.height
+    }
+}
+
+/// Which displays get snow. Persisted as display IDs; the default is every display.
+enum DisplaySelection {
+    /// The saved selection restricted to attached displays, or every attached display when none of
+    /// the saved IDs is attached any more (unplugged, different machine, never saved).
+    static func resolve(attached: [DisplayInfo], wanted: [CGDirectDisplayID]) -> [DisplayInfo] {
+        let matched = attached.filter { wanted.contains($0.id) }
+        return matched.isEmpty ? attached : matched
+    }
+}
+
+// MARK: - One display's overlay
+
+/// One display's snow: a transparent window, the SpriteKit view and the scene. Every display gets its
+/// own so backing scale, fullscreen hiding and the coordinate space stay per display.
+@MainActor
+final class DisplayOverlay {
+    private(set) var display: DisplayInfo
+    let window: OverlayWindow
+    let view: OverlaySKView
+    let scene: SnowScene
+    /// Hidden while a fullscreen app is on this display and 「全屏上方下雪」 is off.
+    private(set) var isHiddenForFullscreen = false
+
+    /// 60 fps even on ProMotion hardware; battery mode halves it.
+    static var targetFrameRate: Int { Cfg.saveBattery ? 30 : 60 }
+
+    init(display: DisplayInfo, coordinator: SnowCoordinator) {
+        self.display = display
+        window = OverlayWindow(contentRect: display.frame,
+                               styleMask: [.borderless, .nonactivatingPanel],
+                               backing: .buffered, defer: false)
+        window.hidesOnDeactivate = false
+        window.becomesKeyOnlyIfNeeded = true
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = false
+        window.ignoresMouseEvents = true
+        window.sharingType = .none
+        window.isReleasedWhenClosed = false
+        window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 1)
+        window.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+
+        view = OverlaySKView(frame: NSRect(origin: .zero, size: display.frame.size))
+        view.allowsTransparency = true
+        view.preferredFramesPerSecond = Self.targetFrameRate
+        view.ignoresSiblingOrder = true
+
+        scene = SnowScene(display: display, coordinator: coordinator)
+        scene.onFullscreenChange = { [weak coordinator, weak scene] isFullscreen in
+            guard let coordinator, let scene else { return }
+            coordinator.fullscreenChanged(isFullscreen, on: scene)
+        }
+        scene.onDockStatusChange = { [weak coordinator] in
+            coordinator?.onDockStatusChange?()
+        }
+
+        window.contentView = view
+        // Presenting runs the scene's first window poll, so a display that already sits under a
+        // fullscreen app is known before the window would be shown.
+        view.presentScene(scene)
+        window.setFrame(display.frame, display: false)
+    }
+
+    func applyFrameRate() {
+        view.preferredFramesPerSecond = Self.targetFrameRate
+    }
+
+    /// Stops the SpriteKit render loop without touching the scene's own pause state.
+    func setRenderingPaused(_ paused: Bool) {
+        view.isPaused = paused
+    }
+
+    func orderFront() {
+        window.orderFrontRegardless()
+    }
+
+    func orderOut() {
+        window.orderOut(nil)
+    }
+
+    /// Same display, new geometry (resolution, arrangement): keep the snow that is already there and
+    /// move the window. The scene follows the view's new size.
+    func move(to display: DisplayInfo) {
+        // The garland hangs right under the menu bar, which may have appeared, hidden or changed
+        // its height while the display itself kept its size.
+        let menuBarInsetBefore = self.display.frame.maxY - self.display.visibleFrame.maxY
+        let menuBarInsetAfter = display.frame.maxY - display.visibleFrame.maxY
+        self.display = display
+        scene.display = display
+        window.setFrame(display.frame, display: true)
+        // A new size re-lays out the scene (ground, garlands, trees) as a resolution change should.
+        let localSize = NSSize(width: display.frame.width, height: display.frame.height)
+        if scene.size != localSize {
+            scene.size = localSize
+        } else if menuBarInsetBefore != menuBarInsetAfter {
+            scene.rebuildGarlands()
+        }
+    }
+
+    func setHiddenForFullscreen(_ hidden: Bool) {
+        isHiddenForFullscreen = hidden
+    }
+
+    /// Releases the display for good: no window, scene or render loop survives this.
+    func tearDown() {
+        scene.onFullscreenChange = nil
+        scene.onDockStatusChange = nil
+        scene.isPaused = true
+        view.isPaused = true
+        view.presentScene(nil)
+        window.orderOut(nil)
+        window.close()
+    }
+}
+
+// MARK: - Timed events
+
+/// What one coordinated reindeer flyby looks like. Built once by the scheduler, handed to every scene.
+struct ReindeerFlight {
+    let leftToRight: Bool
+    let withSanta: Bool
+    /// Whether Santa drops presents on this flight (decided once per flight).
+    let santaDropsGifts: Bool
+    /// 1-based number of this Santa flight; identifies the present wave on every display.
+    let santaFlightNumber: Int
+}
+
+/// The one clock for everything that used to run on each scene's own update loop but must happen
+/// once per app: the shared window-list refresh, the Dock poll and the timed events (sweeps,
+/// reindeer, Santa, meteors). Scenes call `tick()` from their `update(_:)`.
+@MainActor
+final class TimedEventScheduler {
+    private weak var coordinator: SnowCoordinator?
+    /// Time during which at least one scene was animating; like a scene's own `t`, it does not advance
+    /// while the snow is paused, so pausing never makes an event fire the instant the snow resumes.
+    private var activeTime: TimeInterval = 0
+    private var lastTickAt: TimeInterval = CACurrentMediaTime()
+    private var lastCheckAt: TimeInterval = 0
+    private var lastSweepAt: TimeInterval = 0
+    private var lastFlightAt: TimeInterval = 0
+    private var meteorCountdown: CGFloat = 18.0
+    private(set) var santaFlightCount = 0
+
+    init() {}
+
+    /// Called by the coordinator once it is fully initialized (it cannot hand out `self` earlier).
+    func attach(to coordinator: SnowCoordinator) {
+        self.coordinator = coordinator
+    }
+
+    /// Called on every frame by whichever scene updates first; the others in the same frame add ~0.
+    func tick() {
+        let now = CACurrentMediaTime()
+        let running = coordinator?.animatingScenes ?? []
+        guard !running.isEmpty else {
+            lastTickAt = now
+            return
+        }
+        let dt = CGFloat(min(max(now - lastTickAt, 0), 0.2))
+        lastTickAt = now
+        activeTime += dt
+
+        coordinator?.refreshWindowList()
+        coordinator?.advanceDockPoll(by: dt)
+
+        // 偶遇圣诞流星划过夜空 — on every display at once.
+        meteorCountdown -= dt
+        if meteorCountdown <= 0, !Cfg.saveBattery {
+            meteorCountdown = rnd(20, 36)
+            let leftToRight = Bool.random()
+            DebugLog.log("scheduler: meteor on \(running.count) display(s), leftToRight=\(leftToRight)")
+            for scene in running { scene.launchMeteor(leftToRight: leftToRight) }
+        }
+
+        // The once-a-second checks, as before.
+        guard activeTime - lastCheckAt >= 1.0 else { return }
+        lastCheckAt = activeTime
+        let live = running.filter { !$0.hasFullscreenApp }
+        guard !live.isEmpty, !live.contains(where: { $0.cleanupActive }) else { return }
+
+        if Cfg.autoClear,
+           live.contains(where: { $0.groundFullness() >= Cfg.cleanupThreshold }) || activeTime - lastSweepAt >= Cfg.sweepInterval {
+            sweep(force: false, on: live)
+        }
+        if activeTime - lastFlightAt >= Cfg.reindeerInterval,
+           !live.contains(where: { $0.reindeer != nil }) {
+            fly(santa: Cfg.santaWithReindeer, forced: false, on: live, reason: "interval reached")
+        }
+    }
+
+    /// 铲雪: the plow sets out on every display together.
+    func sweep(force: Bool, on targets: [SnowScene]? = nil) {
+        let scenes = targets ?? coordinator?.scenes.filter { !$0.isPaused } ?? []
+        guard !scenes.isEmpty else { return }
+        lastSweepAt = activeTime
+        DebugLog.log("scheduler: snowplow sweep (force=\(force)) on \(scenes.count) display(s)")
+        for scene in scenes { scene.startCleanup(force: force) }
+    }
+
+    /// 驯鹿 / 圣诞老人. `santa` nil follows the user's "定时附带圣诞老人" setting; a forced flight
+    /// replaces one that is already crossing the sky. Returns whether anything took off.
+    @discardableResult
+    func fly(santa forcedSanta: Bool? = nil, forced: Bool, on targets: [SnowScene]? = nil, reason: String) -> Bool {
+        let scenes = targets ?? coordinator?.scenes.filter { !$0.isPaused } ?? []
+        guard !scenes.isEmpty else { return false }
+        let withSanta = forcedSanta ?? Cfg.santaWithReindeer
+
+        var flight = ReindeerFlight(leftToRight: Bool.random(), withSanta: withSanta,
+                                    santaDropsGifts: false, santaFlightNumber: santaFlightCount)
+        if withSanta {
+            santaFlightCount += 1
+            // 前五次登场掉礼概率较高，之后平滑递减并无限趋近于 50%
+            let dropChance = 0.50 + 0.48 * pow(0.74, Double(santaFlightCount - 1))
+            flight = ReindeerFlight(leftToRight: flight.leftToRight, withSanta: true,
+                                    santaDropsGifts: Double.random(in: 0..<1) < dropChance,
+                                    santaFlightNumber: santaFlightCount)
+        }
+        var launched = 0
+        for scene in scenes where scene.startReindeer(flight, forced: forced) { launched += 1 }
+        guard launched > 0 else { return false }
+        lastFlightAt = activeTime
+
+        // One flight, one sound. `Jingle` itself checks the 🔔 音效 switch, so nothing plays unless
+        // the user opted in.
+        if withSanta {
+            Jingle.shared.playSantaArrival()
+        } else if Cfg.jingle {
+            Jingle.shared.play()
+        }
+        DebugLog.log("scheduler: \(withSanta ? "Santa + reindeer" : "reindeer") flight #\(santaFlightCount) \(reason), leftToRight=\(flight.leftToRight), santaDropsGifts=\(flight.santaDropsGifts), launched on \(launched) display(s)")
+        return true
+    }
+}
+
+// MARK: - Per-display overlays + the services that must exist once per process
+
+/// Owns one `DisplayOverlay` per selected display and the things that must not be duplicated when
+/// several scenes run: the window-list snapshot, the Dock observation and the scheduler for timed events.
+@MainActor
+final class SnowCoordinator {
+    /// In `NSScreen.screens` order (main display first).
+    private(set) var overlays: [DisplayOverlay] = []
+    /// The one Dock observer; every scene used to own one.
+    let dockTracker = DockTracker()
+    let events: TimedEventScheduler
+    /// 「全屏上方下雪」 switched off: fullscreen apps get their display to themselves.
+    var hidesOverFullscreen: () -> Bool = { !Cfg.showOverFullscreen }
+    /// A display entered (`true`) or left fullscreen-mode hiding.
+    var onFullscreenChange: ((DisplayOverlay, Bool) -> Void)?
+    var onDockStatusChange: (() -> Void)?
+    /// The set of overlays was rebuilt (launch, selection change, screen parameters changed).
+    var onOverlaysChanged: (() -> Void)?
+
+    private var selectedIDs: [CGDirectDisplayID]
+    private(set) var isStopped = false
+    private var suspended = false
+    private var stopGeneration = 0
+    private var rebuildWorkItem: DispatchWorkItem?
+    private var fullscreenMonitor: Timer?
+    private var dockPollAccumulator: CGFloat = 0
+    private var windowList: [[String: Any]] = []
+    /// Bumped whenever `windowList` is replaced: a scene re-reads it whenever the number changed.
+    private(set) var windowListGeneration = 0
+    private var windowListTakenAt: CFTimeInterval?
+
+    init() {
+        // Read after `Persisted.applyTestOverrides()`, which main.swift runs before the delegate exists.
+        selectedIDs = Persisted.selectedDisplayIDs()
+        let scheduler = TimedEventScheduler()
+        events = scheduler
+        scheduler.attach(to: self)
+        DebugLog.log("selection: saved display ids \(selectedIDs.map(Int.init))")
+    }
+
+    // MARK: overlays
+
+    var scenes: [SnowScene] { overlays.map(\.scene) }
+
+    /// The scenes whose render loop is running — not paused with ⏸, not asleep and not hidden for a
+    /// fullscreen app. Timed events only happen while at least one of them is animating.
+    var animatingScenes: [SnowScene] { scenes.filter { !$0.isPaused && $0.view?.isPaused == false } }
+
+    /// The scene on the display that shows the Dock; Dock-related settings are read from it.
+    var dockScene: SnowScene? { scenes.first { $0.hostsDock } ?? scenes.first }
+
+    func owns(window: NSWindow) -> Bool {
+        overlays.contains { $0.window === window }
+    }
+
+    /// Displays that get an overlay right now: the saved selection, or all of them when none is attached.
+    var activeDisplays: [DisplayInfo] {
+        DisplaySelection.resolve(attached: DisplayInfo.current(), wanted: selectedIDs)
+    }
+
+    func isSelected(_ displayID: CGDirectDisplayID) -> Bool {
+        activeDisplays.contains { $0.id == displayID }
+    }
+
+    /// True when `displayID` is the only overlay left, so unchecking it would leave no snow at all.
+    func isLastActiveDisplay(_ displayID: CGDirectDisplayID) -> Bool {
+        let active = activeDisplays
+        return active.count == 1 && active[0].id == displayID
+    }
+
+    func start() {
+        reconcileOverlays(reason: "launch")
+    }
+
+    /// Checks a display on or off. The change applies at once and is persisted. Returns false when
+    /// nothing changed — including the attempt to switch off the last remaining display, which is ignored.
+    @discardableResult
+    func setDisplay(_ displayID: CGDirectDisplayID, selected: Bool) -> Bool {
+        let attached = DisplayInfo.current()
+        guard attached.contains(where: { $0.id == displayID }) else { return false }
+        let activeIDs = DisplaySelection.resolve(attached: attached, wanted: selectedIDs).map(\.id)
+
+        var newActiveIDs: [CGDirectDisplayID]
+        if selected {
+            guard !activeIDs.contains(displayID) else { return false }
+            newActiveIDs = activeIDs + [displayID]
+        } else {
+            guard activeIDs.contains(displayID) else { return false }
+            newActiveIDs = activeIDs.filter { $0 != displayID }
+            guard !newActiveIDs.isEmpty else {
+                DebugLog.log("selection: ignoring the request to switch off the last display \(displayID)")
+                return false
+            }
+        }
+
+        // Displays that are unplugged right now keep their place in the saved selection.
+        let attachedIDs = Set(attached.map(\.id))
+        let kept = selectedIDs.filter { !attachedIDs.contains($0) }
+        let ordered = attached.map(\.id).filter { newActiveIDs.contains($0) }
+        selectedIDs = ordered + kept.filter { !ordered.contains($0) }
+        Persisted.setSelectedDisplayIDs(selectedIDs)
+        DebugLog.log("selection: display \(displayID) switched \(selected ? "on" : "off"), saved ids are now \(selectedIDs.map(Int.init))")
+        reconcileOverlays(reason: "selection changed")
+        onOverlaysChanged?()
+        return true
+    }
+
+    /// Called when screens were connected, removed, re-arranged or re-modeled.
+    func scheduleRebuild(reason: String) {
+        rebuildWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.rebuildOverlays(reason: reason)
+        }
+        rebuildWorkItem = work
+        // The notification arrives in bursts; one rebuild per burst is enough.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+    }
+
+    private func rebuildOverlays(reason: String) {
+        reconcileOverlays(reason: reason)
+        onOverlaysChanged?()
+    }
+
+    /// Makes the overlay set match the selection among the attached displays.
+    func reconcileOverlays(reason: String) {
+        let attached = DisplayInfo.current()
+        let wanted = DisplaySelection.resolve(attached: attached, wanted: selectedIDs)
+        if wanted.isEmpty {
+            DebugLog.log("overlays: no displays attached (\(reason)) — keeping \(overlays.count) existing overlay(s)")
+            return
+        }
+
+        var next: [DisplayOverlay] = []
+        for display in wanted {
+            if let existing = overlays.first(where: { $0.display.id == display.id }) {
+                if existing.display != display { existing.move(to: display) }
+                next.append(existing)
+            } else {
+                next.append(makeOverlay(display))
+            }
+        }
+        for overlay in overlays where !next.contains(where: { $0 === overlay }) { remove(overlay) }
+        overlays = next
+        updateFullscreenMonitor()
+        DebugLog.log("overlays: \(overlays.count) active after \(reason): \(overlays.map { "\($0.display.name)#\($0.display.id)" }.joined(separator: ", "))")
+    }
+
+    private func makeOverlay(_ display: DisplayInfo) -> DisplayOverlay {
+        let overlay = DisplayOverlay(display: display, coordinator: self)
+        DebugLog.log("overlay: created on \(display.name) id=\(display.id) frame=\(display.frame) backingScaleFactor=\(display.backingScaleFactor) pixels=\(display.pixelSizeLabel)")
+        // Joining late (display plugged in, selection changed) must not bypass pause, sleep or fullscreen hiding.
+        let scene = overlay.scene
+        if scene.hasFullscreenApp, hidesOverFullscreen() {
+            applyFullscreenState(true, on: overlay)
+        } else if isStopped {
+            overlay.scene.isPaused = true
+            overlay.setRenderingPaused(true)
+        } else {
+            if suspended { overlay.setRenderingPaused(true) }
+            overlay.orderFront()
+        }
+        return overlay
+    }
+
+    private func remove(_ overlay: DisplayOverlay) {
+        overlay.tearDown()
+        if overlay.isHiddenForFullscreen { updateFullscreenMonitor() }
+        DebugLog.log("overlay: removed from \(overlay.display.name) id=\(overlay.display.id)")
+    }
+
+    // MARK: shared window list
+
+    /// Brings the shared window list up to date once the poll interval has passed. Runs on the
+    /// scheduler's frame clock, so `CGWindowListCopyWindowInfo` is called once per interval for the
+    /// whole app however many displays are in use. A failed call keeps the previous list, which the
+    /// scenes have already read: that poll is simply skipped, as before.
+    func refreshWindowList() {
+        let now = CACurrentMediaTime()
+        if let takenAt = windowListTakenAt, now - takenAt < Cfg.pollInterval { return }
+        windowListTakenAt = now
+        guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                       kCGNullWindowID) as? [[String: Any]] else { return }
+        windowList = windows
+        windowListGeneration += 1
+    }
+
+    /// The latest shared window list; nil until the first refresh. Scenes without a coordinator
+    /// (no longer owned by one) get nil too, the same as a failed `CGWindowListCopyWindowInfo`.
+    var sharedWindowList: [[String: Any]]? { windowListTakenAt == nil ? nil : windowList }
+
+    // MARK: shared Dock observation
+
+    /// 鼠标靠近底部程序坞时加密轮询（~11Hz），让 Dock 放大时圣诞树与积雪丝滑跟随
+    func advanceDockPoll(by dt: CGFloat) {
+        guard Cfg.snowOnDock || Cfg.christmasTreesEnabled || Cfg.dockBuddyEnabled else { return }
+        dockPollAccumulator += dt
+        // Only the pointer on the display with the Dock can magnify it.
+        let pointerNearDock = dockScene.map { $0.mouseLocation.y < 150 } ?? false
+        let dockPollInterval: CGFloat = pointerNearDock ? 0.09 : 0.45
+        guard dockPollAccumulator >= dockPollInterval else { return }
+        dockPollAccumulator = 0
+        pollDock()
+    }
+
+    /// One Dock query for all scenes. The scene on the display that holds the Dock adopts the frame;
+    /// the others learn that the Dock is not theirs.
+    func pollDock() {
+        dockTracker.fetchFrame { [weak self] dockRect, error, trusted in
+            guard let self else { return }
+            let hostID = self.dockHostID(for: dockRect, attached: DisplayInfo.current())
+            for overlay in self.overlays {
+                overlay.scene.applyDockFrame(dockRect, error: error, trusted: trusted,
+                                             hostsDock: overlay.display.id == hostID)
+            }
+        }
+    }
+
+    /// Which display the Dock (global Core Graphics rect) is on. Without a measured frame nothing can
+    /// be said about it, and the main display is where the estimate and the diagnostics go.
+    private func dockHostID(for dockRect: CGRect?, attached: [DisplayInfo]) -> CGDirectDisplayID? {
+        guard let dockRect else { return attached.first?.id }
+        let rect = DisplayInfo.appKitRect(fromCoreGraphics: dockRect)
+        let host = attached.max { $0.overlap(withGlobal: rect) < $1.overlap(withGlobal: rect) }
+        guard let host, host.overlap(withGlobal: rect) > 0 else { return attached.first?.id }
+        return host.id
+    }
+
+    // MARK: fullscreen apps, per display
+
+    func fullscreenChanged(_ isFullscreen: Bool, on scene: SnowScene) {
+        guard let overlay = overlays.first(where: { $0.scene === scene }) else { return }
+        applyFullscreenState(isFullscreen, on: overlay)
+    }
+
+    private func applyFullscreenState(_ isFullscreen: Bool, on overlay: DisplayOverlay) {
+        let hide = isFullscreen && hidesOverFullscreen()
+        guard hide != overlay.isHiddenForFullscreen else { return }
+        overlay.setHiddenForFullscreen(hide)
+        if hide {
+            overlay.setRenderingPaused(true)
+            overlay.orderOut()
+        } else if !isStopped {
+            overlay.scene.isPaused = false
+            overlay.setRenderingPaused(suspended)
+            if !suspended { overlay.orderFront() }
+        }
+        updateFullscreenMonitor()
+        onFullscreenChange?(overlay, hide)
+        DebugLog.log("fullscreen: \(overlay.display.name) \(isFullscreen ? "entered" : "left") fullscreen, overlay \(hide ? "hidden" : "shown")")
+    }
+
+    /// 「全屏上方下雪」 was toggled or the snow resumed: apply the rule to every display again.
+    func reapplyFullscreenRule() {
+        for overlay in overlays { applyFullscreenState(overlay.scene.hasFullscreenApp, on: overlay) }
+    }
+
+    /// A hidden overlay's view is paused, so its scene no longer polls for itself: ask it twice a
+    /// second whether the fullscreen app is still there.
+    private func updateFullscreenMonitor() {
+        let needed = overlays.contains { $0.isHiddenForFullscreen }
+        if needed, fullscreenMonitor == nil {
+            let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.pollHiddenDisplays() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            fullscreenMonitor = timer
+        } else if !needed, let timer = fullscreenMonitor {
+            timer.invalidate()
+            fullscreenMonitor = nil
+        }
+    }
+
+    private func pollHiddenDisplays() {
+        // Nobody else may be ticking (every display can be hidden), so refresh the shared window list here.
+        refreshWindowList()
+        for overlay in overlays where overlay.isHiddenForFullscreen {
+            overlay.scene.pollWindows(dt: 0.5)
+        }
+    }
+
+    // MARK: app state, applied to every display
+
+    /// ⏸ 暂停: snow stops, windows go away.
+    func setStopped(_ stopped: Bool) {
+        guard stopped != isStopped else { return }
+        isStopped = stopped
+        stopGeneration += 1
+        let generation = stopGeneration
+
+        if stopped {
+            for overlay in overlays {
+                overlay.scene.snowfallEnabled = false
+                overlay.scene.clearAll()
+            }
+            // Let the last clumps finish their fall before the windows go away.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                guard let self, self.isStopped, self.stopGeneration == generation else { return }
+                for overlay in self.overlays {
+                    overlay.scene.clearAll()
+                    overlay.scene.isPaused = true
+                    overlay.setRenderingPaused(true)
+                    overlay.orderOut()
+                }
+            }
+        } else {
+            for overlay in overlays {
+                let scene = overlay.scene
+                scene.clearAll()
+                scene.snowfallEnabled = true
+                scene.isPaused = false
+                overlay.setHiddenForFullscreen(false)
+                if scene.hasFullscreenApp, hidesOverFullscreen() {
+                    overlay.setHiddenForFullscreen(true)
+                    overlay.setRenderingPaused(true)
+                } else {
+                    overlay.setRenderingPaused(suspended)
+                    if !suspended { overlay.orderFront() }
+                }
+                onFullscreenChange?(overlay, overlay.isHiddenForFullscreen)
+            }
+            updateFullscreenMonitor()
+        }
+        DebugLog.log("state: snow \(stopped ? "paused" : "resumed") on \(overlays.count) display(s)")
+    }
+
+    /// Display sleep / fast user switching: the render loops stop, windows stay where they are.
+    func setSuspended(_ suspended: Bool) {
+        guard suspended != self.suspended else { return }
+        self.suspended = suspended
+        for overlay in overlays where !overlay.isHiddenForFullscreen {
+            overlay.setRenderingPaused(suspended || isStopped)
+            if !suspended, !isStopped { overlay.orderFront() }
+        }
+        DebugLog.log("state: rendering \(suspended ? "suspended" : "resumed") on \(overlays.count) display(s)")
+    }
+
+    /// Mission Control space switch: windows may have been reordered, the Dock may have moved.
+    func handleSpaceChange() {
+        for overlay in overlays {
+            overlay.scene.noteSpaceChange()
+            guard !isStopped, !suspended, !overlay.isHiddenForFullscreen else { continue }
+            overlay.setRenderingPaused(false)
+            overlay.orderFront()
+        }
+        dockPollAccumulator = 0
+        pollDock()
+    }
+
+    /// A flyby asked for by a button or a test: `santa` nil follows the 「定时附带圣诞老人」
+    /// setting and joins in only where the sky is free; `true` or `false` forces that kind of flight.
+    @discardableResult
+    func flyReindeer(santa: Bool? = nil, reason: String) -> Bool {
+        events.fly(santa: santa, forced: santa != nil, reason: reason)
+    }
+
+    func applyFrameRate() {
+        for overlay in overlays { overlay.applyFrameRate() }
+    }
+
+    /// Snow is held back on every display because a fullscreen app is showing there. While some other
+    /// display still snows, the app counts as snowing (status icon, status badge).
+    var isHiddenForFullscreenEverywhere: Bool {
+        !overlays.isEmpty && overlays.allSatisfy { $0.isHiddenForFullscreen }
+    }
+}

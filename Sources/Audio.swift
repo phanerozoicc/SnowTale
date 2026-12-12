@@ -1,6 +1,8 @@
 import Cocoa
 import AVFoundation
 
+/// The synthesized sound effects: the reindeer's bells and Santa's chime. Both stay silent until
+/// the user switches on 「🔔 音效」, so no flyby, gift or easter egg can make a sound on its own.
 @MainActor final class Jingle {
     static let shared = Jingle()
     private var engine: AVAudioEngine?
@@ -8,7 +10,10 @@ import AVFoundation
 
     private init() {}
 
+    /// 驯鹿飞过时的铃铛
     func play() {
+        let sound = "reindeer bells"
+        guard soundEffectsAllowed(sound) else { return }
         let sampleRate = 44_100.0
         let length = 2.1
         guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1) else { return }
@@ -55,13 +60,27 @@ import AVFoundation
             audioPlayer.stop()
             audioPlayer.scheduleBuffer(buffer, at: nil, options: .interrupts, completionHandler: nil)
             audioPlayer.play()
+            audioEngine.mainMixerNode.outputVolume = LaunchOptions.testMuted ? 0 : 1
+            DebugLog.log("sound: \(sound) playing\(LaunchOptions.testMuted ? " (muted by SNOWTALE_TEST_MUTE)" : ""), audio engine running=\(audioEngine.isRunning), player playing=\(audioPlayer.isPlaying)")
         } catch {
             // Audio is optional; unavailable output stays silent.
+            DebugLog.log("sound: \(sound) could not start, audio engine error: \(error)")
         }
+    }
+
+    /// The one gate for every synthesized sound. Off until the user opts in through 「🔔 音效」.
+    private func soundEffectsAllowed(_ sound: String) -> Bool {
+        guard Persisted.soundEffectsEnabled else {
+            DebugLog.log("sound: \(sound) skipped (🔔 音效 is off)")
+            return false
+        }
+        return true
     }
 
     /// 圣诞老人登场专属欢快钟琴与雪橇铃铛和弦音效
     func playSantaArrival() {
+        let sound = "Santa chime"
+        guard soundEffectsAllowed(sound) else { return }
         let sampleRate = 44100.0
         let duration = 2.4
         let frameCount = AVAudioFrameCount(sampleRate * duration)
@@ -110,12 +129,20 @@ import AVFoundation
             audioPlayer.stop()
             audioPlayer.scheduleBuffer(buffer, at: nil, options: .interrupts, completionHandler: nil)
             audioPlayer.play()
-        } catch {}
+            audioEngine.mainMixerNode.outputVolume = LaunchOptions.testMuted ? 0 : 1
+            DebugLog.log("sound: \(sound) playing\(LaunchOptions.testMuted ? " (muted by SNOWTALE_TEST_MUTE)" : ""), audio engine running=\(audioEngine.isRunning), player playing=\(audioPlayer.isPlaying)")
+        } catch {
+            DebugLog.log("sound: \(sound) could not start, audio engine error: \(error)")
+        }
     }
 }
 
 // MARK: - 圣诞音乐播放器（内置 CC-BY 4.0 原声录制曲目 + 本地音乐导入）
 
+/// The music of the 🎵 card. Music begins only from a click in that card: the methods that can start
+/// it are named `userInitiated…`, and the one that really starts the audio is private. Nothing else
+/// in the app calls them — not the launch, a display change or a flyby. ⏮/⏭ and the end of a track
+/// only continue what the user already started; adding files never plays them.
 @MainActor final class HolidayPlayer: NSObject, AVAudioPlayerDelegate {
     static let shared = HolidayPlayer()
 
@@ -197,14 +224,16 @@ import AVFoundation
 
     var currentTrack: Track { tracks[max(0, min(currentIndex, tracks.count - 1))] }
 
-    func togglePlay() {
-        if isPlaying { pause() } else { playCurrent() }
+    /// The ▶ / ⏸ button of the music card.
+    func userInitiatedTogglePlay() {
+        if isPlaying { pause() } else { startPlayingCurrentTrack() }
     }
 
-    func playTrack(at index: Int) {
+    /// A track row of the music card was tapped.
+    func userInitiatedPlayTrack(at index: Int) {
         guard tracks.indices.contains(index) else { return }
         currentIndex = index
-        playCurrent()
+        startPlayingCurrentTrack()
     }
 
     func pause() {
@@ -222,13 +251,13 @@ import AVFoundation
         } else {
             currentIndex = (currentIndex + 1) % tracks.count
         }
-        if isPlaying { playCurrent() } else { onStateChange?() }
+        if isPlaying { startPlayingCurrentTrack() } else { onStateChange?() }
     }
 
     func prevTrack() {
         guard !tracks.isEmpty else { return }
         currentIndex = (currentIndex - 1 + tracks.count) % tracks.count
-        if isPlaying { playCurrent() } else { onStateChange?() }
+        if isPlaying { startPlayingCurrentTrack() } else { onStateChange?() }
     }
 
     func addLocalFiles(_ urls: [URL]) {
@@ -241,15 +270,14 @@ import AVFoundation
                                 subtitle: "本地音乐", url: u, isBuiltIn: false))
         }
         UserDefaults.standard.set(tracks.filter { !$0.isBuiltIn }.compactMap { $0.url?.path }, forKey: savedURLsKey)
-        if let first = addedFirst {
-            currentIndex = first
-            playCurrent()
-        } else {
-            onStateChange?()
-        }
+        // Choosing files only queues them: the first new track is selected, and the user presses ▶.
+        if let first = addedFirst { currentIndex = first }
+        onStateChange?()
     }
 
-    func playCurrent() {
+    /// The only place music begins. Being private, it is reachable only from inside this class:
+    /// the `userInitiated…` methods, and ⏮/⏭ or a finished track while music is already playing.
+    private func startPlayingCurrentTrack() {
         guard !tracks.isEmpty, let url = currentTrack.url else {
             isPlaying = false
             onStateChange?()
@@ -271,6 +299,7 @@ import AVFoundation
             filePlayer = p
             p.play()
             isPlaying = true
+            DebugLog.log("music: starting \(currentTrack.title) — always from a click in the music card")
         } catch {
             isPlaying = false
         }
