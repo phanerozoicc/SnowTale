@@ -25,7 +25,8 @@ sudo apt install ./snowtale_<版本>_amd64.deb
 ```
 
 - **GNOME 会话**：注销并重新登录，然后执行 `gnome-extensions enable SnowTale@phanerozoicc`（见下面「安装」一节的说明）。
-- **X11 会话**：直接运行 `snowtale`；想登录后自动开始，把它加进桌面的自启动项。卸载用 `sudo apt remove snowtale`。
+- **X11 会话**：直接运行 `snowtale`；想登录后自动开始，把它加进桌面的自启动项。
+- 卸载：`sudo apt remove snowtale`；X11 版的用户设置 `~/.config/snowtale/config.json` 不在包里，需要的话手动删除。
 
 自己构建安装包：`bash linux/scripts/build-deb.sh`（需要 Go、`make`、`zip`、`libglib2.0-bin`、`gettext` 和 `dpkg-deb`），产物在 `dist/`。
 
@@ -149,6 +150,8 @@ RUN=contention scripts/verify-in-docker.sh                    # CPU 被抢光时
 ```
 linux/
 ├── README.md
+├── scripts/
+│   └── build-deb.sh            构建 .deb 安装包（CI 也用它）
 ├── gnome-extension/          GNOME Shell 扩展
 │   ├── SnowTale@phanerozoicc/   extension.js、prefs.js、simulation.js、renderer.js、monitorsel.js、schemas/、icons/
 │   ├── po/                       中文翻译

@@ -61,8 +61,9 @@
 
 从本仓库的 [Releases](https://github.com/phanerozoicc/SnowTale/releases) 下载 `SnowTale-<版本>.dmg`（GitHub Actions 从本仓库源码构建，支持多显示器）。上游 [Releases](https://github.com/zeyu-snowtale/SnowTale/releases) 里的 `SnowTale.dmg` 是原版，只支持单个显示器。Linux 版的安装包也在本仓库的 Releases 里，见 [linux/README.md](linux/README.md)。
 
-1. 双击打开 `SnowTale-<版本>.dmg`，将左侧 **`SnowTale.app`** 拖入右侧 **`Applications（应用程序）`** 文件夹。
-2. 首次打开若被系统拦截，按下面的说明处理。
+1. 如果 SnowTale 正在运行，先点菜单栏的 `❄︎` →「退出」（或在终端执行 `osascript -e 'quit app "SnowTale"'`）。
+2. 双击打开 `SnowTale-<版本>.dmg`，将左侧 **`SnowTale.app`** 拖入右侧 **`Applications（应用程序）`** 文件夹。
+3. 首次打开若被系统拦截，按下面的说明处理。
 
 > **首次打开安全提示说明（因个人开源应用未支付苹果开发者公证年费）：**
 > - 若双击时系统提示“无法验证开发者”或“无法打开”，请**右键点击 `SnowTale` → 选择「打开」**；
@@ -71,6 +72,20 @@
 >   ```sh
 >   xattr -cr /Applications/SnowTale.app && open /Applications/SnowTale.app
 >   ```
+
+#### 从上游版本或旧版本升级
+
+直接按上面的步骤拖入替换即可（Finder 提示"已存在"时选「替换」）。本版与上游的 bundle id 相同（`com.snowtale.desktop`），所以面板里的全部设置——雪量、音效开关、桌面伙伴数量等——都会原样保留；本版新增的「🖥 显示器」勾选默认为全部显示器。
+
+#### 完全卸载
+
+```sh
+osascript -e 'quit app "SnowTale"' 2>/dev/null   # 退出正在运行的实例
+rm -rf /Applications/SnowTale.app                # 装在 ~/Applications 的改成对应路径
+# 以下两项按需删除：用户设置、开机自启动项
+rm -f ~/Library/Preferences/com.snowtale.desktop.plist
+rm -f ~/Library/LaunchAgents/com.snowtale.desktop.plist
+```
 
 ### 方式二：从源码编译构建
 
