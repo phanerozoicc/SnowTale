@@ -788,7 +788,7 @@ final class SnowCoordinator {
                 self.loggedDockHost = true
                 self.loggedDockHostID = host.id
                 let name = attached.first { $0.id == host.id }?.name ?? "no display"
-                DebugLog.log("dock: on \(name) — \(host.how)")
+                DebugLog.log("dock: on \(name) id=\(host.id.map(String.init) ?? "-") — \(host.how)")
             }
             for overlay in self.overlays {
                 overlay.scene.applyDockFrame(dockRect, error: error, trusted: trusted,

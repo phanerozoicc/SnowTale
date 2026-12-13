@@ -5,6 +5,8 @@
 ![Tech](https://img.shields.io/badge/Built%20With-Swift%20%2B%20SpriteKit-orange?logo=swift)
 ![Linux](https://img.shields.io/badge/Linux-Ubuntu%2022.04-yellowgreen?logo=linux)
 ![License](https://img.shields.io/badge/License-MIT-lightgrey)
+![macOS 构建](https://github.com/phanerozoicc/SnowTale/actions/workflows/macos.yml/badge.svg)
+![Linux 构建](https://github.com/phanerozoicc/SnowTale/actions/workflows/linux.yml/badge.svg)
 
 为你的 Mac 桌面带来一场温暖、可交互、全年无休的冬日圣诞大雪。
 
@@ -16,9 +18,9 @@
 
 ## ⚠️ 测试说明
 
-本项目提供的安装包均在作者设备上测试：MacBook Air M5，macOS 26.5。其他机型 / 系统版本未经过测试，如遇 Bug，请下载源码自行修复，谢谢支持。
+安装包由 GitHub Actions 从源码构建（`.github/workflows/`），不依赖某台个人电脑：macOS 版在 GitHub 的 macOS 26 runner 上构建并跑多显示器冒烟测试，Linux 版在 Ubuntu 22.04 的容器里验证。
 
-多显示器支持在 macOS 27.2（Apple Silicon，内置显示器 + 外接显示器）上测试；Linux 版在 Ubuntu 22.04 容器内测试（GNOME Shell 42.9、Xvfb），未在真实机器上测试。
+多显示器支持另在 macOS 27.2（Apple Silicon，内置显示器 + 外接显示器）上测试。Linux 版只在 Ubuntu 22.04 的容器里测试过（GNOME Shell 42.9、Xvfb），**还没有在真实机器上运行过**；其他机型 / 系统版本未经过测试。
 
 ---
 
@@ -57,10 +59,10 @@
 
 适用系统：**macOS 13.0 (Ventura) 及以上**（原生支持 **Apple Silicon M 系列**与 **Intel Mac** 通用二进制）。
 
-上游 [Releases](https://github.com/zeyu-snowtale/SnowTale/releases) 中的 `SnowTale.dmg` 是原版，只支持单个显示器。需要多显示器支持时请用方式二从本仓库源码构建，或构建后运行 `bash make-dmg.sh` 自行打包。
+从本仓库的 [Releases](https://github.com/phanerozoicc/SnowTale/releases) 下载 `SnowTale-<版本>.dmg`（GitHub Actions 从本仓库源码构建，支持多显示器）。上游 [Releases](https://github.com/zeyu-snowtale/SnowTale/releases) 里的 `SnowTale.dmg` 是原版，只支持单个显示器。Linux 版的安装包也在本仓库的 Releases 里，见 [linux/README.md](linux/README.md)。
 
-1. 拿到 `SnowTale.dmg`。
-2. 双击打开 `SnowTale.dmg`，将左侧 **`SnowTale.app`** 拖入右侧 **`Applications（应用程序）`** 文件夹。
+1. 双击打开 `SnowTale-<版本>.dmg`，将左侧 **`SnowTale.app`** 拖入右侧 **`Applications（应用程序）`** 文件夹。
+2. 首次打开若被系统拦截，按下面的说明处理。
 
 > **首次打开安全提示说明（因个人开源应用未支付苹果开发者公证年费）：**
 > - 若双击时系统提示“无法验证开发者”或“无法打开”，请**右键点击 `SnowTale` → 选择「打开」**；
@@ -78,7 +80,7 @@
 # 1. 编译 Apple Silicon + Intel 通用 SnowTale.app（最低支持 macOS 13.0）到 ~/Applications
 zsh make-app.sh
 
-# 2. 打包为带安装引导背景与 Gatekeeper 提示卡的 SnowTale.dmg
+# 2. 打包为带安装引导背景与 Gatekeeper 提示卡的 SnowTale-<版本>.dmg
 bash make-dmg.sh
 
 # 或者仅在本地快速编译并直接运行测试
@@ -120,20 +122,24 @@ zsh build.sh
 │   ├── AppIcon.icns             # 应用图标
 │   ├── screensaver_bg.jpg       # 圣诞木屋屏保背景摄影图
 │   └── music/                   # 5 首 CC-BY 4.0 内置圣诞原声 MP3
-├── dev/macos/
-│   ├── smoke-test.sh            # 多显示器冒烟测试（测试实例与真实偏好、菜单栏互不相干）
-│   ├── occlusion-test.sh        # 窗口遮挡测试：被前方窗口挡住的积雪和彩灯不再画出来
-│   ├── occlusion-check.py       # 核对遮挡测试导出的状态
-│   ├── window-fixture.swift     # 遮挡测试用的不可见窗口
-│   └── overlay-windows.swift    # 列出显示器与覆盖窗口的小探针
+├── dev/
+│   ├── check-versions.sh        # 核对 package.json 与 Linux X11 程序的版本号一致
+│   └── macos/
+│       ├── smoke-test.sh        # 多显示器冒烟测试（测试实例与真实偏好、菜单栏互不相干）
+│       ├── occlusion-test.sh    # 窗口遮挡测试：被前方窗口挡住的积雪和彩灯不再画出来
+│       ├── occlusion-check.py   # 核对遮挡测试导出的状态
+│       ├── window-fixture.swift # 遮挡测试用的不可见窗口
+│       └── overlay-windows.swift # 列出显示器与覆盖窗口的小探针
 ├── linux/                       # Linux 版（Ubuntu 22.04）
 │   ├── README.md
+│   ├── scripts/build-deb.sh     # 构建 .deb 安装包
 │   ├── x11/                     # X11 版：Go 编写的独立应用
 │   └── gnome-extension/         # GNOME 42 Shell 扩展（Wayland / Xorg）
 ├── bin/cli.js                   # Node CLI 启动与缓存编译入口
 ├── build.sh                     # 源码快速编译运行脚本
 ├── make-app.sh                  # Universal (arm64 + x86_64, macOS 13.0+) .app 构建脚本
 ├── make-dmg.sh                  # DMG 安装包生成脚本（含高分引导背景与 Finder 布局）
+├── .github/workflows/           # CI：构建 macOS / Linux 安装包，推送 v* 标签自动出 Release
 ├── package.json
 ├── LICENSE
 └── README.md
@@ -144,12 +150,6 @@ zsh build.sh
 ## 📜 开源协议与鸣谢
 
 - 本项目基于 [MIT License](LICENSE) 开源。
-- 本仓库 fork 自 [zeyu-snowtale/SnowTale](https://github.com/zeyu-snowtale/SnowTale)，原创意为上游作者 Shi Yike 所有；本仓库新增的多显示器支持与 Linux 版同样以 MIT 协议开源。
+- 本仓库 fork 自 [zeyu-snowtale/SnowTale](https://github.com/zeyu-snowtale/SnowTale)。**特别感谢原作者 Shi Yike** 创建并开源了 SnowTale——本仓库的全部工作都建立在这个项目之上；原创意为上游作者所有，本仓库新增的多显示器支持与 Linux 版同样以 MIT 协议开源。
 - 桌面飘雪创意与基础物理灵感源自开源项目 [yike-shi/WINTER_IS_COMING](https://github.com/yike-shi/WINTER_IS_COMING)。
 - 内置 5 首圣诞原声曲目（*We Wish You a Merry Christmas*、*Jingle Bells*、*Deck the Halls B*、*Silent Night*、*Dance of the Sugar Plum Fairies*）由 **Kevin MacLeod** ([incompetech.com](https://incompetech.com/)) 创作，基于 **Creative Commons: By Attribution 4.0 (CC BY 4.0)** 许可免费使用。
-
-## ☕ 打赏
-
-如果 SnowTale 对你有帮助，欢迎请上游作者喝杯咖啡（打赏码属于上游作者）：
-
-<img src="assets/donate-alipay.jpg" width="300" alt="支付宝打赏码">

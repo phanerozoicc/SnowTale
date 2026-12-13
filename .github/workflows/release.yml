@@ -1,0 +1,75 @@
+# 发版：推送 v<版本号> 标签（例如 v1.7.0，版本号取自 package.json）时，先用 macos.yml 和
+# linux.yml 各构建一次安装包，再把它们汇总成一个 Release：
+#
+#   SnowTale-<版本>.dmg                       macOS 13.0+，Apple Silicon + Intel
+#   snowtale_<版本>_amd64.deb、_arm64.deb     Ubuntu 22.04：X11 程序 + 系统级 GNOME 扩展
+#   SnowTale@phanerozoicc.zip                 只要 GNOME 扩展时用
+#   SHA256SUMS
+#
+# Release 默认是草稿：到仓库的 Releases 页面看过之后点 Publish release。想改成直接发布，
+# 在 Settings → Secrets and variables → Actions → Variables 里新建 RELEASE_DRAFT = false。
+#
+# 先推 main、再推标签（不要 `git push origin main v1.7.0` 一起推），否则两个工作流会各多跑一遍。
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    uses: ./.github/workflows/macos.yml
+
+  linux:
+    uses: ./.github/workflows/linux.yml
+
+  release:
+    needs: [macos, linux]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: snowtale-*
+          merge-multiple: true
+          path: dist
+
+      - name: 标签、版本号和校验值
+        run: |
+          bash dev/check-versions.sh "${GITHUB_REF_NAME#v}"
+          (cd dist && sha256sum -c --ignore-missing SHA256SUMS)
+          (cd dist && rm SHA256SUMS && sha256sum *.dmg *.deb *.zip > SHA256SUMS && cat SHA256SUMS)
+
+      - name: 写 Release 说明
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          cat > notes.md <<NOTES
+          SnowTale $GITHUB_REF_NAME：多显示器版 + Linux 版（Ubuntu 22.04）。
+
+          ### macOS 13.0+
+          - \`SnowTale-$VERSION.dmg\`（Apple Silicon + Intel 通用）：打开后把 SnowTale.app 拖进「应用程序」。
+          - 首次打开若被拦截：右键点 SnowTale → 打开；仍不行就到 系统设置 → 隐私与安全性 → 仍要打开。应用只有 ad-hoc 签名（没有 Apple 开发者证书，也没有公证）。
+          - 在 ❄︎ 面板底部的「🖥 显示器」卡片里勾选在哪些显示器上下雪；声音默认关闭。
+
+          ### Ubuntu 22.04
+          - \`sudo apt install ./snowtale_${VERSION}_amd64.deb\`（arm64 机器用 \`_arm64.deb\`）。GNOME 会话：重新登录后执行 \`gnome-extensions enable SnowTale@phanerozoicc\`；Xorg 会话：直接运行 \`snowtale\`。
+          - \`SnowTale@phanerozoicc.zip\`：只装 GNOME 扩展时用 \`gnome-extensions install\`。
+          - 说明见 [linux/README.md](https://github.com/phanerozoicc/SnowTale/blob/$GITHUB_REF_NAME/linux/README.md)。
+
+          校验值见 \`SHA256SUMS\`。基于上游 [zeyu-snowtale/SnowTale](https://github.com/zeyu-snowtale/SnowTale)，感谢原作者 Shi Yike。
+          NOTES
+
+      - name: 创建 Release 并上传安装包
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ vars.RELEASE_DRAFT == 'false' }}
+        run: |
+          flags=(--verify-tag --title "SnowTale $GITHUB_REF_NAME" --notes-file notes.md)
+          if [ "$PUBLISH" != true ]; then flags+=(--draft); fi
+          gh release create "$GITHUB_REF_NAME" dist/* "${flags[@]}"
+          gh release view "$GITHUB_REF_NAME" --json isDraft,url --jq '"草稿：\(.isDraft)  \(.url)"'

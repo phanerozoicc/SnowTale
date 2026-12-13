@@ -7,9 +7,27 @@ Ubuntu 22.04 有两个版本，按登录的会话选一个：
 | 适用 | GNOME 42 桌面（Ubuntu 22.04 的默认桌面），Wayland 和 Xorg 会话 | Xorg 会话（登录界面选 “Ubuntu on Xorg”）以及其他 X11 桌面 |
 | 选择显示器 | 顶栏菜单或偏好设置里逐个勾选 | `--displays` 参数，或配置文件里的 `displays` |
 | 声音 | 没有声音，也没有音乐 | 没有声音，也没有音乐 |
-| 安装 | `linux/gnome-extension/install.sh` | `go build` |
+| 安装 | `.deb` 安装包（见下一节），或 `linux/gnome-extension/install.sh` 从源码安装 | `.deb` 安装包（见下一节），或 `go build` |
 
 两个版本都只在 Ubuntu 22.04 的容器里验证过（GNOME Shell 42.9、Xorg 21.1.4、Xvfb），**还没有在真实机器上运行过**。KDE 等其他桌面的 Wayland 会话不支持。
+
+## 安装包
+
+[Releases](https://github.com/phanerozoicc/SnowTale/releases) 里有 GitHub Actions 构建的安装包，两个版本装在同一个包里：
+
+| 文件 | 内容 |
+| :--- | :--- |
+| `snowtale_<版本>_amd64.deb`、`snowtale_<版本>_arm64.deb` | `/usr/bin/snowtale`（X11 独立程序）和系统级的 GNOME 扩展 `/usr/share/gnome-shell/extensions/SnowTale@phanerozoicc` |
+| `SnowTale@phanerozoicc.zip` | 只装 GNOME 扩展时用：`gnome-extensions install SnowTale@phanerozoicc.zip` |
+
+```bash
+sudo apt install ./snowtale_<版本>_amd64.deb
+```
+
+- **GNOME 会话**：注销并重新登录，然后执行 `gnome-extensions enable SnowTale@phanerozoicc`（见下面「安装」一节的说明）。
+- **X11 会话**：直接运行 `snowtale`；想登录后自动开始，把它加进桌面的自启动项。卸载用 `sudo apt remove snowtale`。
+
+自己构建安装包：`bash linux/scripts/build-deb.sh`（需要 Go、`make`、`zip`、`libglib2.0-bin`、`gettext` 和 `dpkg-deb`），产物在 `dist/`。
 
 ## GNOME Shell 扩展
 

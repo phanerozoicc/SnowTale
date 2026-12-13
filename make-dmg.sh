@@ -1,21 +1,64 @@
 #!/usr/bin/env bash
+# 把 SnowTale.app 打包成 DMG：
+#     bash make-dmg.sh [SnowTale.app] [输出的 .dmg]
+# app 默认是 ~/Applications/SnowTale.app（zsh make-app.sh 的产物），输出默认是当前目录下的
+# SnowTale-<版本>.dmg。
+#
+# 窗口布局要靠 Finder（AppleScript）。在没有图形会话、Finder 不响应的机器上（例如 CI），
+# 这一步最多等 SNOWTALE_DMG_FINDER_TIMEOUT 秒（默认 120），超时就改用默认布局；
+# SNOWTALE_DMG_PLAIN=1 直接跳过：不挂载镜像，也不碰 Finder。
 set -euo pipefail
 
-cd "$(dirname "$0")"
+APP_SRC="${1:-$HOME/Applications/SnowTale.app}"
 
-APP_SRC="$HOME/Applications/SnowTale.app"
+# macOS 27 起 hdiutil 每次调用都提示“已弃用，请改用 diskutil image …”（照样能用），只把这几行提示滤掉
+hdiutil() {
+    command hdiutil "$@" 2> >(grep -v -E "^hdiutil: WARNING: ('hdiutil .*' is deprecated|Please use 'diskutil image)" >&2)
+}
+
 if [ ! -d "$APP_SRC" ]; then
     echo "错误：未找到 $APP_SRC，请先运行 ./make-app.sh"
     exit 1
 fi
 
 VOL_NAME="SnowTale"
-DMG_FINAL="$(pwd)/SnowTale.dmg"
-RW_DMG="/tmp/SnowTale_rw.dmg"
-STAGING="/tmp/SnowTale_dmg_staging"
-BG_PNG="/tmp/snowtale_dmg_bg.png"
+VERSION="$(defaults read "$APP_SRC/Contents/Info.plist" CFBundleShortVersionString 2>/dev/null || true)"
+DMG_FINAL="${2:-$(pwd)/SnowTale${VERSION:+-$VERSION}.dmg}"
+PLAIN="${SNOWTALE_DMG_PLAIN:-0}"
+FINDER_TIMEOUT="${SNOWTALE_DMG_FINDER_TIMEOUT:-120}"
 
-rm -rf "$STAGING" "$RW_DMG" "$DMG_FINAL" "$BG_PNG"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/snowtale-dmg.XXXXXX")"
+RW_DMG="$WORK/SnowTale_rw.dmg"
+STAGING="$WORK/staging"
+BG_PNG="$WORK/bg.png"
+MOUNT_DIR=""
+
+cleanup() {
+    if [ -n "$MOUNT_DIR" ]; then hdiutil detach "$MOUNT_DIR" -force >/dev/null 2>&1 || true; fi
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+rm -rf "$DMG_FINAL"
+mkdir -p "$STAGING"
+cp -R "$APP_SRC" "$STAGING/SnowTale.app"
+ln -s /Applications "$STAGING/Applications"
+
+# 直接从暂存目录生成压缩只读镜像（默认布局）
+plain_image() {
+    hdiutil create -srcfolder "$STAGING" -volname "$VOL_NAME" -fs HFS+ -fsargs "-c c=64,a=16,e=16" \
+        -format UDZO -imagekey zlib-level=9 -o "$DMG_FINAL" >/dev/null
+}
+
+report() {
+    echo "❄︎ 已生成 Mac 安装包：$DMG_FINAL ($(du -h "$DMG_FINAL" | awk '{print $1}'))"
+}
+
+if [ "$PLAIN" = 1 ]; then
+    plain_image
+    report
+    exit 0
+fi
 mkdir -p "$STAGING/.background"
 
 # 1. 使用 Swift + CoreGraphics 绘制精致高分 DMG 安装引导背景图 (720x460 @2x)
@@ -145,10 +188,8 @@ try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithP
 SWIFT
 
 cp "$BG_PNG" "$STAGING/.background/bg.png"
-cp -R "$APP_SRC" "$STAGING/SnowTale.app"
-ln -s /Applications "$STAGING/Applications"
 
-# 2. 先卸载残留同名挂载卷，再创建可读写临时 DMG 并用 Finder 设置窗口布局与拖拽指引背景
+# 2. 先卸载残留同名挂载卷，再创建可读写临时 DMG，挂载后用 Finder 设置窗口布局
 for v in /Volumes/${VOL_NAME}*; do
     [ -e "$v" ] && hdiutil detach "$v" -force >/dev/null 2>&1 || true
 done
@@ -158,7 +199,9 @@ MOUNT_DIR=$(hdiutil attach -readwrite -noverify -noautoopen "$RW_DMG" | grep -E 
 VOL_MOUNT_NAME=$(basename "$MOUNT_DIR")
 echo "❄︎ 已挂载临时镜像：$MOUNT_DIR ($VOL_MOUNT_NAME)"
 
-osascript <<OSA
+# 3. 最多等 FINDER_TIMEOUT 秒（alarm 会跨 exec 留给 osascript）；失败或超时都改用默认布局
+STATUS=0
+perl -e 'alarm shift; exec @ARGV' "$FINDER_TIMEOUT" osascript <<OSA || STATUS=$?
 tell application "Finder"
     tell disk "$VOL_MOUNT_NAME"
         open
@@ -186,11 +229,16 @@ end tell
 OSA
 
 sync
-ls -la "$MOUNT_DIR/.DS_Store" >/dev/null
-hdiutil detach "$MOUNT_DIR" >/dev/null
+[ "$STATUS" -eq 0 ] && [ -f "$MOUNT_DIR/.DS_Store" ] || STATUS=1
+hdiutil detach "$MOUNT_DIR" >/dev/null || hdiutil detach "$MOUNT_DIR" -force >/dev/null
+MOUNT_DIR=""
 
-# 3. 转换为压缩只读正式分发 DMG
-hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$DMG_FINAL" >/dev/null
-rm -rf "$STAGING" "$RW_DMG" "$BG_PNG"
-
-echo "❄︎ 已生成 Mac 安装包：$DMG_FINAL ($(du -h "$DMG_FINAL" | awk '{print $1}'))"
+if [ "$STATUS" -eq 0 ]; then
+    # 4. 转换为压缩只读正式分发 DMG
+    hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$DMG_FINAL" >/dev/null
+else
+    echo "Finder 没有在 $FINDER_TIMEOUT 秒内完成布局，改用默认布局" >&2
+    rm -rf "$STAGING/.background"
+    plain_image
+fi
+report

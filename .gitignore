@@ -3,6 +3,7 @@
 *.app/
 *.dSYM/
 *_rw.dmg
+/dist/
 
 # macOS & editor files
 .DS_Store

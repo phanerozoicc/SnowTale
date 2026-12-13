@@ -21,7 +21,7 @@ import (
 )
 
 // Version of the X11 edition.
-const Version = "0.1.0"
+const Version = "1.7.0"
 
 // Program is the name used in messages.
 const Program = "snowtale"
@@ -284,6 +284,7 @@ func printUsage(w io.Writer) {
   pkill -USR1 snowtale                  # 暂停 / 继续
 
 Wayland（Ubuntu 22.04 的默认会话）下这个程序盖不住原生窗口：请使用 GNOME Shell
-扩展（linux/gnome-extension），或在登录界面选择 "Ubuntu on Xorg"。
+扩展 SnowTale@phanerozoicc（*.deb 已装到系统目录，重新登录后 gnome-extensions enable；
+zip 装到用户目录的见 linux/README.md），或在登录界面选择 "Ubuntu on Xorg"。
 `, Version, config.MinIntensity, config.MaxIntensity)
 }

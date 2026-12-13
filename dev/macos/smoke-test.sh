@@ -153,7 +153,13 @@ start_app
 echo "  pid $PID"
 expect_overlays "all displays by default" $ALL
 for id in $ALL; do
-    expect_log "overlay created on $(display_name "$id")" "overlay: created on $(display_name "$id") id=$id "
+    # The name itself is localized (English or 内建视网膜显示器 for the built-in display): match the id,
+    # not the words.
+    if run_log | grep "overlay: created on " | grep -qF " id=$id "; then
+        ok "overlay created on $(display_name "$id")"
+    else
+        bad "overlay created on $(display_name "$id") (no overlay-created line for id=$id)"
+    fi
 done
 expect_log "default selection saved as 'all'" "selection: saved display ids []"
 
@@ -163,12 +169,12 @@ expect_log "default selection saved as 'all'" "selection: saved display ids []"
 expected_dock="$(echo "$DISPLAYS" | awk '/ dockStrip=bottom/{print; exit}')"
 [ -z "$expected_dock" ] && expected_dock="$(echo "$DISPLAYS" | awk '/ dockStrip=side/{print; exit}')"
 [ -z "$expected_dock" ] && expected_dock="$(echo "$DISPLAYS" | awk '/ main=true /{print; exit}')"
-expected_dock_name="$(echo "$expected_dock" | sed -E 's/^display id=[0-9]+ name=(.*) main=.*/\1/')"
-got_dock="$(run_log | grep -o 'dock: on .* — ' | sed -E 's/^dock: on (.*) — $/\1/' | tail -1)"
-if [ -n "$got_dock" ] && [ "$got_dock" = "$expected_dock_name" ]; then
-    ok "Dock snow goes to the display with the Dock ($got_dock)"
+expected_dock_id="$(echo "$expected_dock" | grep -o 'id=[0-9]*' | cut -d= -f2)"
+got_dock_id="$(run_log | grep -o 'dock: on .* id=[0-9]* — ' | sed -E 's/^dock: on .* id=([0-9]+) — $/\1/' | tail -1)"
+if [ -n "$got_dock_id" ] && [ "$got_dock_id" = "$expected_dock_id" ]; then
+    ok "Dock snow goes to the display with the Dock (id $got_dock_id)"
 else
-    bad "Dock display: want \"$expected_dock_name\" got \"$got_dock\""
+    bad "Dock display: want id $expected_dock_id got \"$got_dock_id\""
 fi
 
 if [ "$COUNT" -ge 2 ]; then

@@ -1,0 +1,89 @@
+# macOS 安装包：从源码构建 SnowTale.app（Apple Silicon + Intel 通用二进制）和 SnowTale-<版本>.dmg。
+#
+#   推送 main、提 PR、手动运行：构建 + 检查 + 多显示器冒烟测试，DMG 作为 artifact 上传
+#   （这次运行的页面最下方 Artifacts）。
+#   被 release.yml 调用（推送 v* 标签）：同样的构建，产物交给 Release。
+#
+# 应用只有 ad-hoc 签名（没有 Apple 开发者证书，也没有公证），首次打开要按 README 的说明放行。
+name: macOS
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 记下版本号，并核对各处的版本号一致
+        run: |
+          echo "VERSION=$(sed -nE 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' package.json)" >> "$GITHUB_ENV"
+          bash dev/check-versions.sh
+
+      - name: 构建 SnowTale.app
+        run: |
+          mkdir -p "$RUNNER_TEMP/dist"
+          zsh make-app.sh "$RUNNER_TEMP/dist"
+
+      - name: 检查 app 包
+        run: |
+          APP="$RUNNER_TEMP/dist/SnowTale.app"
+          test "$(lipo -archs "$APP/Contents/MacOS/WinterIsComing")" = "x86_64 arm64"
+          plutil -lint "$APP/Contents/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")" = "$VERSION"
+          codesign --verify --deep --strict "$APP"
+
+      - name: 多显示器冒烟测试（用刚打好的 app 里的程序）
+        timeout-minutes: 20
+        run: bash dev/macos/smoke-test.sh "$RUNNER_TEMP/dist/SnowTale.app/Contents/MacOS/WinterIsComing"
+
+      - name: 冒烟测试失败时打印它的日志
+        if: failure()
+        run: tail -n 80 /tmp/snowtale-verify/smoke-test.log
+
+      - name: 打包 DMG
+        run: bash make-dmg.sh "$RUNNER_TEMP/dist/SnowTale.app" "$RUNNER_TEMP/dist/SnowTale-$VERSION.dmg"
+
+      - name: 检查 DMG
+        run: |
+          DMG="$RUNNER_TEMP/dist/SnowTale-$VERSION.dmg"
+          hdiutil verify "$DMG"
+          MOUNT="$(hdiutil attach -readonly -nobrowse -noautoopen "$DMG" | grep -E '/Volumes/' \
+              | awk '{for(i=3;i<=NF;i++) printf "%s%s", $i, (i==NF?"":" ")}')"
+          ls -la "$MOUNT"
+          test -d "$MOUNT/SnowTale.app"
+          test "$(readlink "$MOUNT/Applications")" = /Applications
+          codesign --verify --deep --strict "$MOUNT/SnowTale.app"
+          if [ -f "$MOUNT/.background/bg.png" ]; then
+              echo "DMG：带背景的 Finder 布局"
+          else
+              echo "DMG：默认布局（这台机器上 Finder 没有完成布局）"
+          fi
+          hdiutil detach "$MOUNT" >/dev/null
+
+      - name: 计算 SHA-256
+        run: cd "$RUNNER_TEMP/dist" && shasum -a 256 "SnowTale-$VERSION.dmg" > SHA256SUMS && cat SHA256SUMS
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: snowtale-macos
+          path: |
+            ${{ runner.temp }}/dist/SnowTale-${{ env.VERSION }}.dmg
+            ${{ runner.temp }}/dist/SHA256SUMS
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
