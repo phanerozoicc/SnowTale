@@ -337,6 +337,14 @@ extension SnowScene {
         func n(_ v: CGFloat) -> String { String(format: "%.1f", v) }
         func r(_ rect: CGRect) -> String { "\(n(rect.minX)),\(n(rect.minY)),\(n(rect.width)),\(n(rect.height))" }
         var lines = ["display id=\(display.id) size=\(n(size.width))x\(n(size.height))"]
+        lines.append("state fullscreen=\(hasFullscreenApp) groundHidden=\(ground?.body.isHidden ?? true) "
+                     + "buddies=\(buddies.count) buddiesHidden=\(buddies.filter { $0.root.isHidden }.count) hostsDock=\(hostsDock)")
+        lines.append("buddies " + buddies.map { "\(Int($0.root.position.x)),\(Int($0.root.position.y))" }.joined(separator: ";"))
+        let poll = windowPollFacts
+        let dock = poll.dockBounds.map { "\(Int($0.minX)),\(Int($0.minY)),\(Int($0.width)),\(Int($0.height))" } ?? "none"
+        lines.append("polls \(poll.count) menuBar=\(poll.menuBarVisible) dockOnScreen=\(poll.dockOnScreen) "
+                     + "dockAutoHide=\(poll.dockAutoHide) dockBounds=\(dock) "
+                     + "fullscreenWhy=\(fullscreenEvidence.isEmpty ? "-" : fullscreenEvidence)")
         for (i, item) in order.enumerated() {
             lines.append("order i=\(i) id=\(item.id) rect=\(r(item.rect)) raw=\(orderRawIdx[item.id].map(String.init) ?? "?")")
         }

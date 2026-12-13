@@ -174,6 +174,16 @@ final class SnowScene: SKScene {
     var snowfallEnabled = true
     var hasFullscreenApp = false
     var onFullscreenChange: ((Bool) -> Void)?
+    /// What the last pass over the windows went by: for the `dump=` test output.
+    struct WindowPollFacts {
+        var count = 0
+        var menuBarVisible = false
+        var dockOnScreen = false
+        var dockAutoHide = false
+        var dockBounds: CGRect?
+    }
+    private(set) var fullscreenEvidence = ""
+    private(set) var windowPollFacts = WindowPollFacts()
     var onDockStatusChange: (() -> Void)?
     static let dockID = -2
 
@@ -1324,6 +1334,7 @@ final class SnowScene: SKScene {
         var foundFullscreen = false
         var menuBarVisible = false
         var dockWindowOnScreen = false
+        var dockBounds: CGRect?
         let autoHideDock = DockTracker.isAutoHideEnabled()
         if runningAppCache.count > 96 {
             runningAppCache = runningAppCache.filter { !$0.value.isTerminated }
@@ -1342,9 +1353,11 @@ final class SnowScene: SKScene {
                 if onscreen && layer == 24 && alpha >= 0.5 && owner == "Window Server" && b.intersects(myDisplay) && b.minY <= myDisplay.minY + 2 {
                     menuBarVisible = true
                 // The Dock's window sits on one display only, so it counts for every scene; whether a
-                // display is in a fullscreen Space is then judged by that display's own menu bar.
+                // display is in a fullscreen Space is then judged by that display's own menu bar. Its
+                // bounds tell which display the Dock lives on.
                 } else if onscreen && layer == 20 && (owner == "Dock" || owner == "程序坞") {
                     dockWindowOnScreen = true
+                    dockBounds = b
                 }
             }
             for (rawIdx, w) in info.enumerated() {
@@ -1401,22 +1414,41 @@ final class SnowScene: SKScene {
                 // Only standard foreground apps (.regular) get window snow & garlands (filters XPC / input-method / helper shells across macOS 13–27+)
                 if let app = app, app.activationPolicy != .regular { continue }
 
-                func overlap(_ d: CGRect) -> CGFloat {
-                    let i = d.intersection(b)
+                func areaShared(_ x: CGRect, _ y: CGRect) -> CGFloat {
+                    let i = x.intersection(y)
                     return i.isNull ? 0 : i.width * i.height
                 }
-                let host = displays.max(by: { overlap($0) < overlap($1) }) ?? myDisplay
+                let host = displays.max(by: { areaShared($0, b) < areaShared($1, b) }) ?? myDisplay
                 // 刘海屏（Notch MacBook）原生全屏窗口在相机刘海下方约 35~38pt 展开（如 1710×1072），贴底且顶部接近菜单栏高度，需一并识别为全屏应用
                 let notchSafeTop = max(56.0, host.height * 0.055)
                 let reachesBottom = b.maxY >= host.maxY - 2.0
                 let reachesTop = (b.minY - host.minY) <= notchSafeTop
                 let keepExistingFS = hasFullscreenApp && t >= spaceGraceUntil
-                let isNativeFullscreen = b.width >= host.width * 0.99 && reachesBottom && reachesTop
-                    && (b.height >= host.height * 0.99 || !autoHideDock || !dockWindowOnScreen || !menuBarVisible || keepExistingFS)
+                // The Dock only holds back the bottom edge of its own display, and only goes missing
+                // from there when a fullscreen Space opens. Anywhere else a maximized window touches
+                // the bottom of the screen exactly like a fullscreen one does, and is just as wide and
+                // reaches just as high. So off the Dock's display only hard evidence counts: the window
+                // covers the whole display, or the display's menu bar is gone. An earlier verdict does
+                // not keep one alive either: a fullscreen app closing over a maximized window would
+                // otherwise leave the display frozen for good. And a window that mostly sits on another
+                // display says nothing about the Space of this one.
+                // A window shows a hair larger than it is for its first moments, so the Dock counts as
+                // present only when most of its window lies on the window's display, not on a shared edge.
+                let dockIsOnHost = dockBounds.map { areaShared($0, host) >= $0.width * $0.height * 0.5 }
+                    ?? (hostsDock && host == myDisplay)
+                let dockHoldsBottom = dockIsOnHost && !autoHideDock
+                let dockHiddenHere = dockIsOnHost && !dockWindowOnScreen
+                let isNativeFullscreen = host == myDisplay
+                    && b.width >= host.width * 0.99 && reachesBottom && reachesTop
+                    && (b.height >= host.height * 0.99 || dockHoldsBottom || dockHiddenHere || !menuBarVisible
+                        || (keepExistingFS && dockIsOnHost))
                 if isNativeFullscreen {
                     let isFinderDesktop = (bid == "com.apple.finder" || owner == "Finder" || owner == "访达") && menuBarVisible && dockWindowOnScreen
                     if !isFinderDesktop {
                         foundFullscreen = true
+                        fullscreenEvidence = "\(owner) \(Int(b.width))x\(Int(b.height)): "
+                            + (b.height >= host.height * 0.99 ? "covers the display" : dockHoldsBottom ? "the Dock holds the bottom edge"
+                               : dockHiddenHere ? "the Dock is hidden" : !menuBarVisible ? "the menu bar is hidden" : "kept from before")
                         newOccluders.append((rawIdx: rawIdx, rect: flippedRect))
                     }
                     continue
@@ -1444,7 +1476,15 @@ final class SnowScene: SKScene {
             hasFullscreenApp = foundFullscreen
             onFullscreenChange?(foundFullscreen)
             applyFullscreenSceneVisibility(foundFullscreen)
+            DebugLog.log("fullscreen: \(display.name) id=\(display.id) \(foundFullscreen ? "on" : "off")"
+                + (foundFullscreen ? " (\(fullscreenEvidence); menuBar=\(menuBarVisible) dockOnScreen=\(dockWindowOnScreen) dockAutoHide=\(autoHideDock))" : ""))
         }
+        if !foundFullscreen { fullscreenEvidence = "" }
+        windowPollFacts.count += 1
+        windowPollFacts.menuBarVisible = menuBarVisible
+        windowPollFacts.dockOnScreen = dockWindowOnScreen
+        windowPollFacts.dockAutoHide = autoHideDock
+        windowPollFacts.dockBounds = dockBounds
 
         // During a Space switch the whole list swaps out at once; departing windows
         // vanish silently (no snow burst) and arriving ones must not look "dragged"

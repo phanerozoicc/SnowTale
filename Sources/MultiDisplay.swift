@@ -666,6 +666,13 @@ final class SnowCoordinator {
         scenes.filter { $0 !== scene && !$0.isPaused && $0.view?.isPaused == false }
     }
 
+    /// The displays a buddy may travel to: the other scenes that are showing their desktop. Nothing
+    /// strolls over a fullscreen app, so a visitor would hang there frozen until the app left
+    /// fullscreen — such displays are simply not visited.
+    private func visitableScenes(than scene: SnowScene) -> [SnowScene] {
+        otherScenes(than: scene).filter { !$0.hasFullscreenApp }
+    }
+
     /// Where `scene`'s ground height lands inside `target`'s overlap, in the target's local
     /// coordinates. Displays rarely line up exactly, so the position within the shared span is
     /// mapped proportionally — a buddy halfway up the overlap arrives halfway up it.
@@ -695,7 +702,7 @@ final class SnowCoordinator {
     /// rains crew members.
     func maybeSendBuddyVisiting(_ buddy: SnowScene.SnowBuddy, of scene: SnowScene) {
         guard buddy.migrateCooldown <= 0 else { return }
-        let others = otherScenes(than: scene)
+        let others = visitableScenes(than: scene)
         guard !others.isEmpty else { return }
         let now = CACurrentMediaTime()
         let id = scene.display.id
@@ -733,6 +740,7 @@ final class SnowCoordinator {
         }
         let side = hitLeft ? -1 : 1
         guard let neighbor = horizontalNeighbor(of: scene, side: side),
+              !neighbor.scene.hasFullscreenApp,
               Double.random(in: 0...1) < buddyWalkAcrossChance else { return false }
         let target = neighbor.scene
         let mapped = mapAcrossOverlap(fromY: buddy.y, in: scene, to: target, overlap: neighbor)
@@ -755,7 +763,7 @@ final class SnowCoordinator {
     /// onto another display immediately, ignoring cooldowns. Returns what happened for the log.
     func forceBuddyVisitForTest() -> String {
         for scene in scenes {
-            let others = otherScenes(than: scene)
+            let others = visitableScenes(than: scene)
             guard !others.isEmpty else { continue }
             let candidates = scene.buddies.filter {
                 !$0.prefersDock && $0.windowPile == nil && !$0.falling &&

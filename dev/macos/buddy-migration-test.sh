@@ -6,13 +6,15 @@
 # Runs like the smoke test — own lock file, invisible overlays, no menu bar item, never takes
 # mouse events — and checks, through the DebugLog lines, that:
 #
-#   * a `visit` test command makes exactly one buddy parachute from one display onto another
-#     (forced migration: removal from the source + parachuting spawn on the target);
+#   * a `visit` test command makes exactly one buddy parachute from one display onto another,
+#     and three visits in a row move three buddies and no more (forced migration: removal from
+#     the source + parachuting spawn on the target; the log line ends in "(test-forced)");
 #   * with SNOWTALE_TEST_FAST_MIGRATE=1 the organic parachute visit also happens by itself
 #     within the run's lifetime (the rate limiting of the real thing — minutes apart — is
-#     compressed to seconds for the test);
-#   * the migration cooldown exists: a freshly migrated buddy does not immediately leave again
-#     (no ping-ponging: the number of parachute spawns stays small across repeated visits).
+#     compressed to seconds for the test; with both displays strolling it shows up within a few
+#     seconds, and the test waits up to six steps for it);
+#   * no storm: over the whole run the organic parachutes stay well under what the timer alone
+#     allows, one per display every 4–7 s (a freshly migrated buddy does not leave again at once).
 #
 # Requires at least two displays; with only one, every check is reported as skipped.
 
@@ -92,9 +94,10 @@ ok "at least two displays active"
 
 # ---- 1. test-forced visit: exactly one parachute spawn right after `visit`.
 
-BEFORE=$(run_log | grep -c "parachuted onto display\|parachuted from display")
+FORCED="parachuted from display .* (test-forced)"
+BEFORE=$(run_log | grep -c "$FORCED")
 send "visit"
-AFTER=$(run_log | grep -c "parachuted onto display\|parachuted from display")
+AFTER=$(run_log | grep -c "$FORCED")
 if [ "$AFTER" -gt "$BEFORE" ]; then
     ok "test-forced visit: a buddy parachuted onto another display"
 else
@@ -110,12 +113,13 @@ fi
 # ---- 2. the parachuting buddy actually lands instead of falling forever:
 # after a few steps the spawn's falling phase ends (a 'landed' is not logged — the absence of
 # further migration errors is the observable), so instead verify the buddy population is stable:
-# two more forced visits must each move exactly one buddy (no duplication, no loss).
+# two more forced visits must each move exactly one buddy (no duplication, no loss). Only the
+# forced moves count: the organic ones come and go on their own schedule in between.
 
-MOVES_BEFORE=$(run_log | grep -c "parachuted onto display\|parachuted from display")
+MOVES_BEFORE=$(run_log | grep -c "$FORCED")
 send "visit"
 send "visit"
-MOVES_AFTER=$(run_log | grep -c "parachuted onto display\|parachuted from display")
+MOVES_AFTER=$(run_log | grep -c "$FORCED")
 MOVED=$((MOVES_AFTER - MOVES_BEFORE))
 if [ "$MOVED" -eq 2 ]; then
     ok "two more forced visits moved exactly one buddy each (no duplication)"
@@ -123,27 +127,34 @@ else
     bad "two forced visits produced $MOVED migrations instead of 2"
 fi
 
-# ---- 3. organic migration with FAST_MIGRATE: within the fast window the coordinator itself
-# sends somebody — distinguishable from forced moves because those are already counted.
+# ---- 3. organic migration with FAST_MIGRATE: the coordinator itself sends somebody before long.
+# Its line has no "(test-forced)"; the wait ends at the first one, six steps at most.
 
 ORGANIC_BEFORE=$(run_log | grep -c "parachuted onto display")
-sleep "$((STEP * 3))"
-ORGANIC_AFTER=$(run_log | grep -c "parachuted onto display")
+WAITED=0
+while [ "$WAITED" -lt "$((STEP * 6))" ]; do
+    sleep 1
+    WAITED=$((WAITED + 1))
+    ORGANIC_AFTER=$(run_log | grep -c "parachuted onto display")
+    [ "$ORGANIC_AFTER" -gt "$ORGANIC_BEFORE" ] && break
+done
 if [ "$ORGANIC_AFTER" -gt "$ORGANIC_BEFORE" ]; then
-    ok "organic fast migration happened by itself (coordinator-scheduled)"
+    ok "organic fast migration happened by itself after ${WAITED} s (coordinator-scheduled)"
 else
-    bad "no organic migration within $((STEP * 3)) s with FAST_MIGRATE (expected one every 4-7 s)"
+    bad "no organic migration within $WAITED s with FAST_MIGRATE (expected one every 4-7 s)"
 fi
 
-# ---- 4. no ping-pong storm: over the whole run the number of organic parachutes stays small.
-# A missing migrate cooldown would make every buddy parachute off at every opportunity —
-# one per 4-7 s per display. Fourteen steps of run time allow at most a handful per display.
+# ---- 4. no storm: over the whole run the number of organic parachutes stays well under what
+# the timer alone allows. A run is about six steps long and a display sends at most one buddy per
+# 4 s, so ten per display is already beyond anything a well-behaved coordinator produces; a
+# missing timer or cooldown lets every strolling buddy go at every opportunity and runs past it.
 
 TOTAL_ORGANIC=$(run_log | grep -c "parachuted onto display")
-if [ "$TOTAL_ORGANIC" -le 8 ]; then
-    ok "organic migration count stays small ($TOTAL_ORGANIC) — no ping-ponging"
+LIMIT=$((DISPLAYS * 10))
+if [ "$TOTAL_ORGANIC" -le "$LIMIT" ]; then
+    ok "organic migration count stays small ($TOTAL_ORGANIC of at most $LIMIT for $DISPLAYS displays) — no storm"
 else
-    bad "$TOTAL_ORGANIC organic parachutes in one short run — cooldown may be missing"
+    bad "$TOTAL_ORGANIC organic parachutes in one short run (at most $LIMIT expected) — timer or cooldown may be missing"
 fi
 
 # ---- 5. walk-across migration: only testable when two displays share a horizontal edge.

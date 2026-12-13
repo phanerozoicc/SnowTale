@@ -143,8 +143,10 @@ zsh build.sh
 │   └── macos/
 │       ├── smoke-test.sh        # 多显示器冒烟测试（测试实例与真实偏好、菜单栏互不相干）
 │       ├── occlusion-test.sh    # 窗口遮挡测试：被前方窗口挡住的积雪和彩灯不再画出来
+│       ├── fullscreen-test.sh   # 全屏判定测试：没有 Dock 的显示器上，最大化窗口不算全屏应用
+│       ├── buddy-migration-test.sh # 伙伴串门测试：跨屏降落伞访问、冷却与有机串门
 │       ├── occlusion-check.py   # 核对遮挡测试导出的状态
-│       ├── window-fixture.swift # 遮挡测试用的不可见窗口
+│       ├── window-fixture.swift # 遮挡 / 全屏测试用的不可见窗口
 │       └── overlay-windows.swift # 列出显示器与覆盖窗口的小探针
 ├── linux/                       # Linux 版（Ubuntu 22.04）
 │   ├── README.md
