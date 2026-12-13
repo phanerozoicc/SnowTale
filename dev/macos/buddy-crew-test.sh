@@ -189,6 +189,9 @@ start_app
 sleep "$STEP"
 state 0
 crew_is 0 "1,1,1,1,1,1"
+check "the crew was put in its place once, after the Dock's display was known" 1 \
+      "$(grep -c 'crew: .* after startup (6 joined, 0 seen off)' "$LOG")"
+check "nobody had to be moved right afterwards" 0 "$(grep -c 'crew: .* after the Dock moved' "$LOG")"
 
 send "crew=2:3,5:0"
 state 1

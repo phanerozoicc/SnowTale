@@ -895,11 +895,17 @@ final class SnowCoordinator {
     /// shuffle it (see `dockMovedToAnotherDisplay()`).
     private var crewSettled = false
 
+    /// `pollDock`'s first answer: which display has the Dock. Until it arrives the Dock lovers
+    /// have no known home, so the crew waits for it — up to a second, in case it never comes.
+    private var dockKnown = false
+    private let startedAt = CACurrentMediaTime()
+
     /// Called from every scene's `stepBuddies`: the scenes exist and are running, so the crew can
     /// be put on the displays. A display that sits under a fullscreen app never gets there; the
     /// first display that does run does it for all of them.
     func settleCrewIfNeeded() {
         guard !crewSettled else { return }
+        guard dockKnown || CACurrentMediaTime() - startedAt > 1.0 else { return }
         settleCrew(reason: "startup")
     }
 
@@ -1182,6 +1188,8 @@ final class SnowCoordinator {
                 overlay.scene.applyDockFrame(dockRect, error: error, trusted: trusted,
                                              hostsDock: overlay.display.id == host.id)
             }
+            self.dockKnown = true
+            self.settleCrewIfNeeded()
         }
     }
 
