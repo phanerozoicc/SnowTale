@@ -11,8 +11,9 @@ final class SnowScene: SKScene {
     /// What must exist once per app rather than once per display: the window-list snapshot, the Dock
     /// frame and the scheduler for timed events. Weak, so a retired scene never keeps it alive.
     weak var coordinator: SnowCoordinator?
-    /// Dock snow, the Dock hover shake and the Dock buddies happen on one display only: the one
-    /// the Dock is on. Until the Dock frame is known it is assumed to be the main display.
+    /// Dock snow and the Dock hover shake happen on one display only: the one the Dock is on.
+    /// Until the Dock frame is known it is assumed to be the main display. (The buddies are not
+    /// bound to it — every display gets its own crew, and they migrate between displays.)
     private(set) var hostsDock: Bool
 
     /// The pointer in scene-local coordinates. `NSEvent.mouseLocation` is global (origin = main
@@ -220,6 +221,10 @@ final class SnowScene: SKScene {
         var cannonCooldown: CGFloat = 11.0
         var cannonActiveUntil: CGFloat = -10
         var lastShotT: CGFloat = -10
+        /// How long after arriving on this display the buddy ignores another migration chance,
+        /// so it actually gets to live here before wandering off — and never ping-pongs across
+        /// a display boundary every time it strolls into it.
+        var migrateCooldown: CGFloat = 0
 
         init(kind: BuddyKind, root: SKNode, body: SKNode, pawF: SKNode,
              x: CGFloat, y: CGFloat, dir: CGFloat, speed: CGFloat,
@@ -1536,10 +1541,7 @@ final class SnowScene: SKScene {
     /// Adopts the Dock frame `f`, given in global top-left coordinates. `dockIsHere` is false on
     /// displays the Dock is not on: they get neither Dock snow nor the estimate for it.
     func applyDockFrame(_ f: CGRect?, error: String, trusted: Bool, hostsDock dockIsHere: Bool) {
-        if dockIsHere != hostsDock {
-            hostsDock = dockIsHere
-            buddiesFollowDock(dockIsHere)
-        }
+        hostsDock = dockIsHere
         guard Cfg.snowOnDock || Cfg.christmasTreesEnabled || Cfg.dockBuddyEnabled else { return }
         let autoHiddenOffscreen = hostsDock && DockTracker.isAutoHideEnabled() && mouseLocation.y > 96
         let effectiveF: CGRect? = (hasFullscreenApp || autoHiddenOffscreen || !hostsDock) ? nil : f

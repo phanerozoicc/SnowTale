@@ -1656,14 +1656,26 @@ import SpriteKit
     }
 
     func adjustBuddy(_ kind: SnowScene.BuddyKind, delta: Int) {
-        // 伙伴都住在 Dock 上，所以只有 Dock 所在显示器的场景需要改动
-        guard let dockScene = snow.dockScene else { return }
-        if delta < -1 {
-            // 中间一键清零该角色
-            let cur = Cfg.buddyCounts[kind.rawValue]
-            for _ in 0..<cur { dockScene.adjustBuddyCount(kind: kind, delta: -1) }
-        } else {
-            dockScene.adjustBuddyCount(kind: kind, delta: delta)
+        // 伙伴在每台显示器上各自安家、自由串门，所以数量是全局的、加减发生在每一台显示器上。
+        let idx = kind.rawValue
+        while Cfg.buddyCounts.count < SnowScene.BuddyKind.allCases.count { Cfg.buddyCounts.append(1) }
+        guard Cfg.buddyCounts.indices.contains(idx) else { return }
+        if delta > 0 {
+            let total = Cfg.buddyCounts.reduce(0, +)
+            guard Cfg.buddyCounts[idx] < 3, total < 14 else { return }
+            if !Cfg.dockBuddyEnabled { Cfg.dockBuddyEnabled = true }
+            var spawned = false
+            for scene in snow.scenes where scene.applyBuddyDelta(kind: kind, delta: 1) { spawned = true }
+            if spawned { Cfg.buddyCounts[idx] += 1 }
+        } else if delta < 0 {
+            let removals = delta < -1 ? Cfg.buddyCounts[idx] : 1
+            for _ in 0..<removals {
+                guard Cfg.buddyCounts[idx] > 0 else { break }
+                var removed = false
+                for scene in snow.scenes where scene.applyBuddyDelta(kind: kind, delta: -1) { removed = true }
+                if removed { Cfg.buddyCounts[idx] -= 1 } else { break }
+            }
+            if Cfg.buddyCounts.reduce(0, +) == 0 { Cfg.dockBuddyEnabled = false }
         }
         refreshBuddyUI()
     }
@@ -2037,6 +2049,8 @@ import SpriteKit
             for overlay in snow.overlays { overlay.scene.writeWindowSnowState(to: path) }
         case .snapshot(let directory):
             writeSceneSnapshots(to: directory, label: (directory as NSString).lastPathComponent)
+        case .visit:
+            DebugLog.log(snow.forceBuddyVisitForTest())
         }
         if settingsShown { refreshSettingsView() }
     }

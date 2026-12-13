@@ -4,10 +4,11 @@ import SpriteKit
 extension SnowScene {
     // MARK: - 圣诞桌面卡通伙伴群（6 位原创角色：小萌狗 / 小企鹅 / 小麋鹿 / 姜饼人 / 北极熊 / 小精灵）
 
-    /// The buddies are Dock buddies: only the display that shows the Dock has them.
+    /// Every display gets its own crew of buddies. Those who prefer the Dock simply live on the
+    /// ground where there is no Dock; once settled they may wander onto neighbouring displays.
     func setupBuddiesIfNeeded() {
         while Cfg.buddyCounts.count < BuddyKind.allCases.count { Cfg.buddyCounts.append(1) }
-        if !Cfg.dockBuddyEnabled || !hostsDock {
+        if !Cfg.dockBuddyEnabled {
             removeAllBuddies()
             return
         }
@@ -32,16 +33,6 @@ extension SnowScene {
         }
         buddies.removeAll()
         draggedBuddy = nil
-    }
-
-    /// The Dock turned up on this display or left it (Dock position setting, display unplugged):
-    /// what belongs to the Dock follows it.
-    func buddiesFollowDock(_ hosted: Bool) {
-        if hosted {
-            setupBuddiesIfNeeded()
-        } else {
-            removeAllBuddies()
-        }
     }
 
     @discardableResult
@@ -85,40 +76,95 @@ extension SnowScene {
         return buddy
     }
 
-    /// 自由选择保留/移除某位圣诞伙伴，或增加更多同款伙伴（每种 0...3 位，总计最多 14 位）
-    func adjustBuddyCount(kind: BuddyKind, delta: Int) {
-        let idx = kind.rawValue
-        while Cfg.buddyCounts.count < BuddyKind.allCases.count { Cfg.buddyCounts.append(1) }
-        guard Cfg.buddyCounts.indices.contains(idx) else { return }
+    /// 自由选择保留/移除某位圣诞伙伴，或增加更多同款伙伴（每种 0...3 位，总计最多 14 位）。
+    /// Count bookkeeping lives in `Cfg` and is the app's job (see `AppDelegate.adjustBuddy`);
+    /// this only makes one buddy of `kind` pop in or shrink away on THIS display. Returns whether
+    /// a buddy was actually added or removed, so the app can keep the global count in sync.
+    @discardableResult
+    func applyBuddyDelta(kind: BuddyKind, delta: Int) -> Bool {
+        guard Cfg.dockBuddyEnabled else { return false }
         if delta > 0 {
-            let total = Cfg.buddyCounts.reduce(0, +)
-            guard Cfg.buddyCounts[idx] < 3, total < 14 else { return }
-            if !Cfg.dockBuddyEnabled {
-                Cfg.dockBuddyEnabled = true
-                setupBuddiesIfNeeded()
-            }
             let existing = buddies.filter { $0.kind == kind }.count
-            Cfg.buddyCounts[idx] = min(3, existing + 1)
             spawnSingleBuddy(kind: kind, nth: existing, animatePop: true)
-        } else if delta < 0 {
-            guard Cfg.buddyCounts[idx] > 0 else { return }
-            Cfg.buddyCounts[idx] -= 1
-            if let rmIdx = buddies.lastIndex(where: { $0.kind == kind }) {
-                let b = buddies.remove(at: rmIdx)
-                if draggedBuddy === b { draggedBuddy = nil }
-                b.ladderNode?.removeFromParent()
-                b.parachuteNode?.removeFromParent()
-                spawnBurstParticles(at: CGPoint(x: b.x, y: b.y + 22), hearts: false)
-                b.root.removeAllActions()
-                b.root.run(.sequence([
-                    .group([.scale(to: 0.08, duration: 0.22), .fadeOut(withDuration: 0.22)]),
-                    .removeFromParent()
-                ]))
-            }
-            if Cfg.buddyCounts.reduce(0, +) == 0 {
-                Cfg.dockBuddyEnabled = false
-            }
+            return true
         }
+        if let rmIdx = buddies.lastIndex(where: { $0.kind == kind }) {
+            removeSingleBuddy(buddies[rmIdx], animated: true)
+            return true
+        }
+        return false
+    }
+
+    /// Takes a buddy away from this scene with the shrink-and-fade farewell.
+    func removeSingleBuddy(_ b: SnowBuddy, animated: Bool) {
+        guard let idx = buddies.firstIndex(where: { $0 === b }) else { return }
+        buddies.remove(at: idx)
+        if draggedBuddy === b { draggedBuddy = nil }
+        b.ladderNode?.removeFromParent()
+        b.parachuteNode?.removeFromParent()
+        if animated {
+            spawnBurstParticles(at: CGPoint(x: b.x, y: b.y + 22), hearts: false)
+            b.root.removeAllActions()
+            b.root.run(.sequence([
+                .group([.scale(to: 0.08, duration: 0.22), .fadeOut(withDuration: 0.22)]),
+                .removeFromParent()
+            ]))
+        } else {
+            b.root.removeAllActions()
+            b.root.removeFromParent()
+        }
+    }
+
+    /// A buddy strolling in from a neighbouring display. `throughLeftEdge` means it stepped over
+    /// this display's left edge; it enters just inside it and keeps walking in the same direction
+    /// (`dir` is the incoming one, so the stroll continues unbroken). The y is scene-local already.
+    @discardableResult
+    func spawnMigratedBuddy(kind: BuddyKind, enteringX x: CGFloat, groundY y: CGFloat,
+                            dir: CGFloat, throughLeftEdge: Bool) -> SnowBuddy {
+        let buddy = spawnSingleBuddy(kind: kind, nth: 0, animatePop: false)
+        buddy.x = x
+        buddy.y = y
+        buddy.dir = dir
+        buddy.prefersDock = false
+        buddy.windowPile = nil
+        buddy.groundSide = x < size.width * 0.5 ? -1 : 1
+        buddy.migrateCooldown = rnd(12, 22)
+        // The neighbouring display's ground rarely sits at the same height: a buddy stepping in
+        // above it simply drops the few remaining points, exactly like hopping off a window sill.
+        let groundTop = ground?.topY ?? 0
+        if y > groundTop + 34 {
+            buddy.falling = true
+            buddy.vy = -30
+        } else {
+            buddy.y = max(groundTop, y)
+        }
+        buddy.root.position = CGPoint(x: x, y: buddy.y)
+        buddy.root.xScale = dir
+        spawnBurstParticles(at: CGPoint(x: x, y: buddy.y + 22), hearts: true)
+        return buddy
+    }
+
+    /// A buddy dropping in from a display stacked above (or from the diagonal): it comes down
+    /// with its parachute somewhere inside the horizontal overlap. Falls onto whatever is below —
+    /// the Dock, a window or the ground, the usual landing rules apply.
+    @discardableResult
+    func spawnParachutingBuddy(kind: BuddyKind, droppingAtX x: CGFloat) -> SnowBuddy {
+        let buddy = spawnSingleBuddy(kind: kind, nth: 0, animatePop: false)
+        buddy.x = x
+        buddy.y = size.height - 56
+        buddy.vy = -35
+        buddy.falling = true
+        buddy.hasParachute = true
+        buddy.prefersDock = false
+        buddy.windowPile = nil
+        buddy.groundSide = x < size.width * 0.5 ? -1 : 1
+        buddy.migrateCooldown = rnd(12, 22)
+        let parachute = makeParachuteNode()
+        buddy.root.addChild(parachute)
+        buddy.parachuteNode = parachute
+        buddy.root.position = CGPoint(x: x, y: buddy.y)
+        spawnBurstParticles(at: CGPoint(x: x, y: buddy.y - 10), hearts: true)
+        return buddy
     }
 
     func setDockBuddyEnabled(_ on: Bool) {
@@ -986,7 +1032,7 @@ extension SnowScene {
     }
 
     func stepBuddies(_ dt: CGFloat) {
-        guard Cfg.dockBuddyEnabled, hostsDock else { return }
+        guard Cfg.dockBuddyEnabled else { return }
         setupBuddiesIfNeeded()
         let m = mouseLocation
 
@@ -1225,6 +1271,16 @@ extension SnowScene {
             b.ladderCooldown -= dt
             b.cannonCooldown -= dt
             b.wallCooldown -= dt
+            b.migrateCooldown -= dt
+
+            // 串门：走到紧挨着另一台显示器的屏幕边缘时，常常直接溜达过去；
+            // 这一步不看礼物：反正只在贴住屏幕边缘时才会过马路，而追礼物本身就不会
+            // 停在边缘——爬墙、梯子、下坠和 Dock 上的伙伴永远不走这条路。
+            if !b.falling, b.wallSide == 0, b.ladderProgress < 0,
+               b.windowPile == nil, !b.prefersDock, b.migrateCooldown <= 0,
+               let coordinator {
+                if coordinator.buddy(b, of: self, reachedEdgeAtX: b.x) { continue }
+            }
 
             // 1) 与圣诞树联动：凑近摇晃小树掉下金星雪花，或调皮地把 Dock 上的圣诞树推下去
             if Cfg.christmasTreesEnabled && b.treeCooldown <= 0 {
@@ -1385,6 +1441,13 @@ extension SnowScene {
             }
             if foundGiftToOpen { continue }
 
+            // 串门的另一条路：没有可以走过去的邻居时，偶尔打起降落伞飘去其它显示器看看。
+            // 正在追礼物的伙伴不参与——半空中被传送走会把追了一半的礼物留在原地。
+            if !rushingToGift, !b.falling, b.wallSide == 0, b.ladderProgress < 0,
+               b.windowPile == nil, !b.prefersDock, let coordinator {
+                coordinator.maybeSendBuddyVisiting(b, of: self)
+            }
+
             // 2.5) 圣诞雪球大炮彩蛋：伙伴架起红金雪球炮装弹开炮，轰击圣诞树、雪人或其他伙伴！
             if Cfg.snowballsEnabled, !rushingToGift, b.cannonCooldown <= 0, b.action == .stroll, Double.random(in: 0...1) < 0.025 {
                 var candTargets: [CGPoint] = []
@@ -1413,6 +1476,8 @@ extension SnowScene {
                 if b.x <= surf.minX || b.x >= surf.maxX {
                     let hitLeft = b.x <= surf.minX
                     b.x = hitLeft ? surf.minX : surf.maxX
+                    // 串门在逐步循环最前面统一问过了（命中边缘时多半已溜达去隔壁显示器，
+                    // 这里不重复问），剩下的伙伴照旧爬墙、搭梯子或转身。
                     // 地面伙伴靠近屏幕最左/最右边缘时，偶尔自动趴上去扒住侧面攀爬！
                     if !rushingToGift, !b.prefersDock, b.windowPile == nil, b.wallCooldown <= 0,
                        ((hitLeft && b.x <= 34) || (!hitLeft && b.x >= size.width - 34)),

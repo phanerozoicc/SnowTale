@@ -41,6 +41,10 @@ enum LaunchOptions {
     /// top of somebody's desktop cannot swallow their clicks.
     static var testNoInteraction: Bool { env["SNOWTALE_TEST_NO_INTERACT"] == "1" }
 
+    /// `SNOWTALE_TEST_FAST_MIGRATE=1`: buddy parachute visits come 4–7 s apart instead of
+    /// 45–200 s, so the smoke test can actually watch one happen. Never used in normal runs.
+    static var testFastMigration: Bool { env["SNOWTALE_TEST_FAST_MIGRATE"] == "1" }
+
     /// `SNOWTALE_TEST_NO_STATUS_ITEM=1`: a test run puts no ❄︎ in the menu bar. A status item of a
     /// short-lived test copy would sit next to the installed app's own and take the clicks meant
     /// for its neighbours; the smoke tests drive the copy through `SNOWTALE_TEST_COMMAND_FILE`.
@@ -163,6 +167,9 @@ enum TestCommand: Equatable {
     /// `snapshot=<directory>`: pictures of what each scene renders, as at launch, named after the
     /// directory: `<directory>/<name>-<display id>.png`.
     case snapshot(String)
+    /// `visit`: one random strolling ground buddy parachutes onto another display, right now.
+    /// Only the smoke tests send this — nothing in the app's UI ever will.
+    case visit
 
     init?(line: String) {
         let parts = line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
@@ -171,6 +178,7 @@ enum TestCommand: Equatable {
         switch (word, argument) {
         case ("dump", let path?): guard !path.isEmpty else { return nil }; self = .dump(path)
         case ("snapshot", let path?): guard !path.isEmpty else { return nil }; self = .snapshot(path)
+        case ("visit", nil): self = .visit
         case ("select", let arg?): self = .select(arg.split(separator: ",").compactMap { UInt32($0) })
         case ("toggle", let arg?): guard let id = UInt32(arg) else { return nil }; self = .toggle(id)
         case ("rebuild", nil): self = .rebuild
@@ -622,6 +630,146 @@ final class SnowCoordinator {
 
     /// The scene on the display that shows the Dock; Dock-related settings are read from it.
     var dockScene: SnowScene? { scenes.first { $0.hostsDock } ?? scenes.first }
+
+    // MARK: buddy migration between displays
+
+    /// Two displays are walkable neighbours when their vertical edges touch (within 3 pt, the
+    /// tolerance display arrangements round to) and their y spans overlap by at least 80 pt —
+    /// enough room for a buddy to stroll across without ever leaving the desktop.
+    struct DisplayNeighbor {
+        let scene: SnowScene
+        /// Global AppKit y range shared by the two displays, used to place the arriving buddy.
+        let overlapMinY: CGFloat
+        let overlapMaxY: CGFloat
+    }
+
+    /// The display on `scene`'s left or right that a buddy reaching that edge would step onto,
+    /// or nil when nothing borders it there (the buddy turns around or climbs the wall instead).
+    func horizontalNeighbor(of scene: SnowScene, side: Int) -> DisplayNeighbor? {
+        for other in scenes where other !== scene {
+            let a = scene.display.frame, b = other.display.frame
+            let touching = side < 0
+                ? abs(a.minX - b.maxX) <= 3
+                : abs(a.maxX - b.minX) <= 3
+            guard touching else { continue }
+            let lo = max(a.minY, b.minY), hi = min(a.maxY, b.maxY)
+            if hi - lo >= 80 {
+                return DisplayNeighbor(scene: other, overlapMinY: lo, overlapMaxY: hi)
+            }
+        }
+        return nil
+    }
+
+    /// Every other display, for the parachute visit — there is no walkable way onto a display
+    /// stacked above or below, so the buddy drops in from the sky instead.
+    func otherScenes(than scene: SnowScene) -> [SnowScene] {
+        scenes.filter { $0 !== scene && !$0.isPaused && $0.view?.isPaused == false }
+    }
+
+    /// Where `scene`'s ground height lands inside `target`'s overlap, in the target's local
+    /// coordinates. Displays rarely line up exactly, so the position within the shared span is
+    /// mapped proportionally — a buddy halfway up the overlap arrives halfway up it.
+    private func mapAcrossOverlap(fromY y: CGFloat, in scene: SnowScene,
+                                  to target: SnowScene, overlap: DisplayNeighbor) -> (x: CGFloat?, y: CGFloat) {
+        let global = scene.display.globalPoint(fromLocal: CGPoint(x: 0, y: y)).y
+        let span = overlap.overlapMaxY - overlap.overlapMinY
+        let frac = span > 1 ? (global - overlap.overlapMinY) / span : 0.5
+        // Same fraction of the overlap measured from the target's own bottom edge.
+        let overlapInTarget = target.display.localPoint(fromGlobal: CGPoint(x: 0, y: overlap.overlapMinY)).y
+        let localY = overlapInTarget + frac * span
+        return (nil, max(2, min(target.size.height - 120, localY)))
+    }
+
+    /// How often a buddy that reaches a walkable display edge crosses over instead of turning
+    /// around (the rest of the time it climbs the wall or walks back, exactly as before).
+    private let buddyWalkAcrossChance: Double = 0.72
+    /// Per-edge cooldown already lives on the buddy; this schedules when ANY buddy of a display
+    /// may next parachute off it, so the sky never rains crew members. Visits are rare but
+    /// regular: the first one comes 45–80 s after startup (soon enough to be discovered),
+    /// later ones every 100–200 s per display.
+    private var nextParachuteVisitAt: [CGDirectDisplayID: TimeInterval] = [:]
+
+    /// Once in a while a buddy that has been strolling its display for a while takes the sky road
+    /// to another one — the parachute covers arrangements where no edge is walkable (displays
+    /// stacked vertically, or offset diagonally). Rate-limited per display, so the sky never
+    /// rains crew members.
+    func maybeSendBuddyVisiting(_ buddy: SnowScene.SnowBuddy, of scene: SnowScene) {
+        guard buddy.migrateCooldown <= 0 else { return }
+        let others = otherScenes(than: scene)
+        guard !others.isEmpty else { return }
+        let now = CACurrentMediaTime()
+        let id = scene.display.id
+        let (firstMin, firstMax, thenMin, thenMax): (TimeInterval, TimeInterval, TimeInterval, TimeInterval) =
+            LaunchOptions.testFastMigration ? (2, 4, 4, 7) : (45, 80, 100, 200)
+        if nextParachuteVisitAt[id] == nil {
+            nextParachuteVisitAt[id] = now + rnd(CGFloat(firstMin), CGFloat(firstMax))
+            return
+        }
+        guard now >= nextParachuteVisitAt[id]! else { return }
+        nextParachuteVisitAt[id] = now + rnd(CGFloat(thenMin), CGFloat(thenMax))
+        guard let target = others.randomElement() else { return }
+        let margin: CGFloat = 70
+        let x = target.size.width > margin * 2 + 40 ? rnd(margin, target.size.width - margin) : target.size.width * 0.5
+        removeBuddyForMigration(buddy, from: scene)
+        target.spawnParachutingBuddy(kind: buddy.kind, droppingAtX: x)
+        DebugLog.log("buddy \(buddy.kind) parachuted onto display \(target.display.id)")
+    }
+
+    /// Called every frame for a strolling buddy. Returns true — and performs the handoff — when the
+    /// buddy's x means it has reached a walkable display edge and luck sends it across. The caller
+    /// must not touch the buddy after a true return: it lives on another display now.
+    func buddy(_ buddy: SnowScene.SnowBuddy, of scene: SnowScene, reachedEdgeAtX x: CGFloat) -> Bool {
+        guard buddy.migrateCooldown <= 0 else { return false }
+        // The ground strip never reaches the very corner of the screen: it stops 28 pt short
+        // where the Dock sits and 40 pt short elsewhere, so a buddy pressed against the clamp
+        // is at x == 28 or x == 40 (mirrored on the right). 44 pt of tolerance covers both.
+        let hitLeft: Bool
+        if x <= 44 {
+            hitLeft = true
+        } else if x >= scene.size.width - 44 {
+            hitLeft = false
+        } else {
+            return false
+        }
+        let side = hitLeft ? -1 : 1
+        guard let neighbor = horizontalNeighbor(of: scene, side: side),
+              Double.random(in: 0...1) < buddyWalkAcrossChance else { return false }
+        let target = neighbor.scene
+        let mapped = mapAcrossOverlap(fromY: buddy.y, in: scene, to: target, overlap: neighbor)
+        // Walking left out of this display means entering the target through its RIGHT edge, and
+        // vice versa; the stroll continues in the same compass direction.
+        let enteringFromLeftEdgeOfTarget = side > 0
+        let entryX: CGFloat = enteringFromLeftEdgeOfTarget ? 16 : target.size.width - 16
+        removeBuddyForMigration(buddy, from: scene)
+        target.spawnMigratedBuddy(kind: buddy.kind, enteringX: entryX, groundY: mapped.y,
+                                  dir: buddy.dir, throughLeftEdge: enteringFromLeftEdgeOfTarget)
+        DebugLog.log("buddy \(buddy.kind) strolled \(hitLeft ? "left" : "right") onto display \(target.display.id)")
+        return true
+    }
+
+    private func removeBuddyForMigration(_ buddy: SnowScene.SnowBuddy, from scene: SnowScene) {
+        scene.removeSingleBuddy(buddy, animated: false)
+    }
+
+    /// The `visit` test command: pick any strolling ground buddy anywhere and make it parachute
+    /// onto another display immediately, ignoring cooldowns. Returns what happened for the log.
+    func forceBuddyVisitForTest() -> String {
+        for scene in scenes {
+            let others = otherScenes(than: scene)
+            guard !others.isEmpty else { continue }
+            let candidates = scene.buddies.filter {
+                !$0.prefersDock && $0.windowPile == nil && !$0.falling &&
+                $0.wallSide == 0 && $0.ladderProgress < 0 && $0.ladderNode == nil
+            }
+            guard let buddy = candidates.randomElement(), let target = others.randomElement() else { continue }
+            let margin: CGFloat = 70
+            let x = target.size.width > margin * 2 + 40 ? rnd(margin, target.size.width - margin) : target.size.width * 0.5
+            removeBuddyForMigration(buddy, from: scene)
+            target.spawnParachutingBuddy(kind: buddy.kind, droppingAtX: x)
+            return "buddy \(buddy.kind) parachuted from display \(scene.display.id) onto \(target.display.id) (test-forced)"
+        }
+        return "visit: no strolling ground buddy available anywhere"
+    }
 
     func owns(window: NSWindow) -> Bool {
         overlays.contains { $0.window === window }

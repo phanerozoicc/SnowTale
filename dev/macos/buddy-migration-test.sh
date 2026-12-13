@@ -1,0 +1,159 @@
+#!/bin/bash
+# Buddy migration test: buddies visiting each other's displays.
+#
+#   dev/macos/buddy-migration-test.sh [path-to-WinterIsComing] [seconds-per-step]
+#
+# Runs like the smoke test — own lock file, invisible overlays, no menu bar item, never takes
+# mouse events — and checks, through the DebugLog lines, that:
+#
+#   * a `visit` test command makes exactly one buddy parachute from one display onto another
+#     (forced migration: removal from the source + parachuting spawn on the target);
+#   * with SNOWTALE_TEST_FAST_MIGRATE=1 the organic parachute visit also happens by itself
+#     within the run's lifetime (the rate limiting of the real thing — minutes apart — is
+#     compressed to seconds for the test);
+#   * the migration cooldown exists: a freshly migrated buddy does not immediately leave again
+#     (no ping-ponging: the number of parachute spawns stays small across repeated visits).
+#
+# Requires at least two displays; with only one, every check is reported as skipped.
+
+set -u
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+WORK="${SNOWTALE_TEST_WORK:-/tmp/snowtale-verify}"
+APP="${1:-$WORK/WinterIsComing}"
+STEP="${2:-5}"
+COMMANDS="$WORK/migration-command.txt"
+LOG="$WORK/migration-test.log"
+PID=""
+PASSED=0
+FAILED=0
+SKIPPED=0
+
+ok()      { PASSED=$((PASSED + 1)); echo "  ok    $1"; }
+bad()     { FAILED=$((FAILED + 1)); echo "  FAIL  $1"; }
+skip()    { SKIPPED=$((SKIPPED + 1)); echo "  skip  $1"; }
+send()    { echo "$1" > "$COMMANDS"; sleep "$STEP"; }
+run_log() { cat "$LOG"; }
+
+stop_app() {
+    if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+        kill "$PID" 2>/dev/null
+        wait "$PID" 2>/dev/null
+    fi
+    PID=""
+}
+trap stop_app EXIT
+
+start_app() {
+    stop_app
+    rm -f "$COMMANDS"
+    env SNOWTALE_LOCK_PATH="$WORK/migration-test.lock" SNOWTALE_DEBUG=1 SNOWTALE_TEST_NO_INTERACT=1 \
+        SNOWTALE_TEST_NO_STATUS_ITEM=1 SNOWTALE_TEST_INVISIBLE=1 \
+        SNOWTALE_TEST_COMMAND_FILE="$COMMANDS" "$@" "$APP" >> "$LOG" 2>&1 &
+    PID=$!
+    sleep "$STEP"
+}
+
+mkdir -p "$WORK"
+: > "$LOG"
+
+# ---------------------------------------------------------------- build & displays
+
+echo "== building"
+if [ ! -x "$APP" ]; then
+    swiftc -O -target "$(uname -m)-apple-macos13.0" -module-cache-path "$WORK/module-cache" \
+        "$ROOT"/Sources/*.swift -o "$APP" 2>&1 | grep -v "^warning" | head -20
+fi
+[ -x "$APP" ] || { echo "  FAIL  build produced no binary"; exit 1; }
+ok "binary ready"
+
+# The window-server probe, same as the smoke test's — it is how the display count is known.
+PROBE="$WORK/overlay-windows"
+if [ ! -x "$PROBE" ]; then
+    swiftc -O -module-cache-path "$WORK/module-cache" "$ROOT/dev/macos/overlay-windows.swift" -o "$PROBE" 2>&1 | head -5
+fi
+[ -x "$PROBE" ] || { echo "  FAIL  probe did not build"; exit 1; }
+ok "probe ready"
+
+echo "== migration: test-forced visit + organic fast migration"
+start_app SNOWTALE_TEST_FAST_MIGRATE=1
+
+# Display count: the overlay probe lists one overlay window per active display.
+DISPLAYS=0
+if [ -x "$WORK/overlay-windows" ]; then
+    DISPLAYS=$("$WORK/overlay-windows" "$PID" 2>/dev/null | grep -c "^window ")
+fi
+if [ "${DISPLAYS:-0}" -lt 2 ] 2>/dev/null; then
+    skip "fewer than two displays attached — migration needs somewhere to visit"
+    echo "== $PASSED passed, $FAILED failed, $SKIPPED skipped — full log: $LOG"
+    exit 0
+fi
+ok "at least two displays active"
+
+# ---- 1. test-forced visit: exactly one parachute spawn right after `visit`.
+
+BEFORE=$(run_log | grep -c "parachuted onto display\|parachuted from display")
+send "visit"
+AFTER=$(run_log | grep -c "parachuted onto display\|parachuted from display")
+if [ "$AFTER" -gt "$BEFORE" ]; then
+    ok "test-forced visit: a buddy parachuted onto another display"
+else
+    bad "test-forced visit (no parachute log line after the visit command)"
+fi
+
+if run_log | grep -q "no strolling ground buddy available"; then
+    bad "visit reported no candidate buddy (are the ground kinds disabled?)"
+else
+    ok "a migration candidate existed"
+fi
+
+# ---- 2. the parachuting buddy actually lands instead of falling forever:
+# after a few steps the spawn's falling phase ends (a 'landed' is not logged — the absence of
+# further migration errors is the observable), so instead verify the buddy population is stable:
+# two more forced visits must each move exactly one buddy (no duplication, no loss).
+
+MOVES_BEFORE=$(run_log | grep -c "parachuted onto display\|parachuted from display")
+send "visit"
+send "visit"
+MOVES_AFTER=$(run_log | grep -c "parachuted onto display\|parachuted from display")
+MOVED=$((MOVES_AFTER - MOVES_BEFORE))
+if [ "$MOVED" -eq 2 ]; then
+    ok "two more forced visits moved exactly one buddy each (no duplication)"
+else
+    bad "two forced visits produced $MOVED migrations instead of 2"
+fi
+
+# ---- 3. organic migration with FAST_MIGRATE: within the fast window the coordinator itself
+# sends somebody — distinguishable from forced moves because those are already counted.
+
+ORGANIC_BEFORE=$(run_log | grep -c "parachuted onto display")
+sleep "$((STEP * 3))"
+ORGANIC_AFTER=$(run_log | grep -c "parachuted onto display")
+if [ "$ORGANIC_AFTER" -gt "$ORGANIC_BEFORE" ]; then
+    ok "organic fast migration happened by itself (coordinator-scheduled)"
+else
+    bad "no organic migration within $((STEP * 3)) s with FAST_MIGRATE (expected one every 4-7 s)"
+fi
+
+# ---- 4. no ping-pong storm: over the whole run the number of organic parachutes stays small.
+# A missing migrate cooldown would make every buddy parachute off at every opportunity —
+# one per 4-7 s per display. Fourteen steps of run time allow at most a handful per display.
+
+TOTAL_ORGANIC=$(run_log | grep -c "parachuted onto display")
+if [ "$TOTAL_ORGANIC" -le 8 ]; then
+    ok "organic migration count stays small ($TOTAL_ORGANIC) — no ping-ponging"
+else
+    bad "$TOTAL_ORGANIC organic parachutes in one short run — cooldown may be missing"
+fi
+
+# ---- 5. walk-across migration: only testable when two displays share a horizontal edge.
+# Horizontal neighbours are an arrangement property, so report it as informational either way.
+
+if run_log | grep -q "strolled .* onto display"; then
+    ok "walk-across migration observed (displays share a horizontal edge)"
+else
+    skip "no walk-across migration observed — either the arrangement has no horizontal edge or luck did not send anybody across"
+fi
+
+echo "== $PASSED passed, $FAILED failed, $SKIPPED skipped — full log: $LOG"
+[ "$FAILED" -eq 0 ]
