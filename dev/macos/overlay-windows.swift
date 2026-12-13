@@ -4,7 +4,8 @@
 // view. It needs no screen-recording permission: bounds, layer and owner PID are public metadata.
 //
 //   swiftc -O dev/macos/overlay-windows.swift -o /tmp/overlay-windows
-//   overlay-windows --displays            # one line per attached display
+//   overlay-windows --displays            # one line per attached display (bounds= and the part
+//                                          # clear of the menu bar and the Dock: visible=)
 //   overlay-windows <pid>                 # one line per window of that process + count
 //
 // Bounds are printed as x,y,w,h in global top-left coordinates (same as CGDisplayBounds).
@@ -27,10 +28,12 @@ if arguments.contains("--displays") {
         let bottom = visible.minY - screen.frame.minY
         let side = max(visible.minX - screen.frame.minX, screen.frame.maxX - visible.maxX)
         let dockStrip = bottom > 20 ? "bottom" : (side > 20 ? "side" : "none")
+        let clear = NSRect(x: visible.minX, y: (NSScreen.screens.first?.frame.maxY ?? 0) - visible.maxY,
+                           width: visible.width, height: visible.height)
         print("display id=\(number) name=\(screen.localizedName) main=\(number == CGMainDisplayID()) "
             + "points=\(Int(screen.frame.width))x\(Int(screen.frame.height)) pixels=\(width)x\(height) "
             + "scale=\(screen.backingScaleFactor) maxFPS=\(screen.maximumFramesPerSecond) bounds=\(describe(CGDisplayBounds(number))) "
-            + "dockStrip=\(dockStrip)")
+            + "visible=\(describe(clear)) dockStrip=\(dockStrip)")
     }
     exit(0)
 }

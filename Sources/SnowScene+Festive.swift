@@ -37,7 +37,7 @@ extension SnowScene {
         // 紧贴系统顶部状态栏（菜单栏）正下方分界线挂一条横跨桌面顶部的精致长彩灯（垂坠弧度稍大，柔和优雅）
         // The menu bar's lower edge on this display, in scene coordinates.
         let barBottomY = size.height - (display.frame.maxY - display.visibleFrame.maxY)
-        let (barGarland, barBulbs) = makeWindowGarland(width: size.width + 20, sag: 18.0, swagTargetW: 148)
+        let (barGarland, barBulbs, _) = makeWindowGarland(width: size.width + 20, sag: 18.0, swagTargetW: 148)
         barGarland.position = CGPoint(x: -10, y: barBottomY)
         barGarland.zPosition = 5.6
         garlandRoot.addChild(barGarland)
@@ -134,23 +134,46 @@ extension SnowScene {
         wasMouseInDock = inDock
     }
 
-    /// 为桌面顶部或应用窗口顶部边缘打造精致的圣诞彩灯串（深松绿弧线 + 鎏金灯座 + 水滴玻珠 + 高光点 + 径向辉光）
-    func makeWindowGarland(width w: CGFloat, sag: CGFloat = 11.0, swagTargetW: CGFloat = 112) -> (SKNode, [GarlandBulb]) {
-        let root = SKNode()
-        root.zPosition = 5.4
-        guard let bTex = bulbTex, w >= 110 else { return (root, []) }
+    /// 一串彩灯电线的走向（彩灯节点自己的坐标）：从 `inset` 起共 `swags` 个等宽的弧，每个弧下垂 `sag`。
+    private struct GarlandWire {
+        let inset: CGFloat
+        let swags: Int
+        let stepW: CGFloat
+        let sag: CGFloat
 
+        /// 弧线上的点：`swag` 是第几个弧，`u` 是弧内位置（0 为左端，1 为右端）。
+        func point(swag: Int, u: CGFloat) -> CGPoint {
+            CGPoint(x: inset + (CGFloat(swag) + u) * stepW, y: -1 - 4 * u * (1 - u) * sag)
+        }
+
+        /// 每个弧取 12 段折线时折线上的全部点；相邻两段在弧的接点处是同一个点。
+        var samples: [CGPoint] {
+            (0..<swags).flatMap { i in (0...12).map { k in point(swag: i, u: CGFloat(k) / 12) } }
+        }
+    }
+
+    private static func garlandWire(width w: CGFloat, sag: CGFloat, swagTargetW: CGFloat) -> GarlandWire {
         let inset: CGFloat = 14
         let span = max(40, w - inset * 2)
         let swags = max(2, Int((span / swagTargetW).rounded()))
-        let stepW = span / CGFloat(swags)
+        return GarlandWire(inset: inset, swags: swags, stepW: span / CGFloat(swags), sag: sag)
+    }
+
+    /// 为桌面顶部或应用窗口顶部边缘打造精致的圣诞彩灯串（深松绿弧线 + 鎏金灯座 + 水滴玻珠 + 高光点 + 径向辉光）
+    func makeWindowGarland(width w: CGFloat, sag: CGFloat = 11.0, swagTargetW: CGFloat = 112) -> (SKNode, [GarlandBulb], SKShapeNode) {
+        let root = SKNode()
+        root.zPosition = 5.4
+        guard let bTex = bulbTex, w >= 110 else { return (root, [], SKShapeNode()) }
+
+        let shape = Self.garlandWire(width: w, sag: sag, swagTargetW: swagTargetW)
+        let stepW = shape.stepW
+        let swags = shape.swags
 
         let wirePath = CGMutablePath()
-        wirePath.move(to: CGPoint(x: inset, y: -1))
+        wirePath.move(to: shape.point(swag: 0, u: 0))
         for i in 0..<swags {
-            let x0 = inset + CGFloat(i) * stepW
-            let x1 = x0 + stepW
-            wirePath.addQuadCurve(to: CGPoint(x: x1, y: -1), control: CGPoint(x: (x0 + x1) * 0.5, y: -1 - sag * 2))
+            wirePath.addQuadCurve(to: shape.point(swag: i, u: 1),
+                                  control: CGPoint(x: shape.point(swag: i, u: 0.5).x, y: -1 - sag * 2))
         }
         let wire = SKShapeNode(path: wirePath)
         wire.strokeColor = NSColor(calibratedRed: 0.09, green: 0.24, blue: 0.14, alpha: 0.92)
@@ -164,7 +187,7 @@ extension SnowScene {
         var bulbs: [GarlandBulb] = []
         var idx = 0
         for i in 0..<swags {
-            let x0 = inset + CGFloat(i) * stepW
+            let x0 = shape.inset + CGFloat(i) * stepW
             for k in 0..<bulbsPerSwag {
                 let u = (CGFloat(k) + 0.5) / CGFloat(bulbsPerSwag)
                 let x = x0 + u * stepW
@@ -217,7 +240,47 @@ extension SnowScene {
                 idx += 1
             }
         }
-        return (root, bulbs)
+        return (root, bulbs, wire)
+    }
+
+    /// 挂在某个窗口顶边的一串彩灯。`coverKey` 记上一次裁剪时它前方有哪些窗口（彩灯自己的坐标），
+    /// nil 表示还没为当前情形裁剪过。
+    final class WindowGarland {
+        let node: SKNode
+        let width: CGFloat
+        let bulbs: [GarlandBulb]
+        let wire: SKShapeNode
+        var coverKey: String?
+
+        init(node: SKNode, width: CGFloat, bulbs: [GarlandBulb], wire: SKShapeNode) {
+            self.node = node; self.width = width; self.bulbs = bulbs; self.wire = wire
+        }
+    }
+
+    /// 一个灯泡在支点周围要占的地方：灯泡的玻璃和大半个光晕。前面窗口碰到它，这个灯泡就不画。
+    private static func bulbSpace(_ p: CGPoint) -> CGRect {
+        CGRect(x: p.x - 5.5, y: p.y - 11, width: 11, height: 12)
+    }
+
+    /// 只画彩灯露出来的部分：`covers` 是它前方的窗口，已换成彩灯自己的坐标。灯泡连同光晕被碰到就
+    /// 藏起来；电线换成折线，落进窗口（外扩 1 pt）里的点不画，断开处另起一笔。
+    private func clip(_ entry: WindowGarland, to covers: [CGRect]) {
+        for b in entry.bulbs {
+            b.pivot.isHidden = covers.contains { $0.intersects(Self.bulbSpace(b.pivot.position)) }
+        }
+        let path = CGMutablePath()
+        var drawn = 0
+        var previousVisible = false
+        for p in Self.garlandWire(width: entry.width, sag: 11, swagTargetW: 112).samples {
+            let visible = !covers.contains { $0.insetBy(dx: -1, dy: -1).contains(p) }
+            if visible {
+                drawn += 1
+                if previousVisible { path.addLine(to: p) } else { path.move(to: p) }
+            }
+            previousVisible = visible
+        }
+        entry.wire.path = drawn > 0 ? path : nil
+        entry.node.isHidden = drawn == 0 && !entry.bulbs.contains { !$0.pivot.isHidden }
     }
 
     func syncWindowGarlands() {
@@ -233,28 +296,101 @@ extension SnowScene {
         }
         for item in order.prefix(8) {
             let r = item.rect
-            // 仅给顶部未被遮挡的可见窗口挂载精致彩灯
-            let topMid = CGPoint(x: r.midX, y: r.maxY - 2)
-            var occluded = false
-            for front in order {
-                if front.id == item.id { break }
-                if front.rect.contains(topMid) { occluded = true; break }
-            }
-            if occluded || r.width < 140 || r.maxY > size.height - 16 {
+            // 仅给足够宽、顶边离屏幕顶部还有距离的窗口挂载精致彩灯
+            if r.width < 140 || r.maxY > size.height - 16 {
                 windowGarlands[item.id]?.node.isHidden = true
+                windowGarlands[item.id]?.coverKey = nil  // 规则放行后要重新裁剪
                 continue
             }
+            let entry: WindowGarland
             if let existing = windowGarlands[item.id], abs(existing.width - r.width) < 4 {
-                existing.node.isHidden = false
                 existing.node.position = CGPoint(x: r.minX, y: r.maxY)
+                entry = existing
             } else {
                 windowGarlands[item.id]?.node.removeFromParent()
-                let (node, bulbs) = makeWindowGarland(width: r.width)
+                let (node, bulbs, wire) = makeWindowGarland(width: r.width)
                 node.position = CGPoint(x: r.minX, y: r.maxY)
                 world.addChild(node)
-                windowGarlands[item.id] = (node, r.width, bulbs)
+                entry = WindowGarland(node: node, width: r.width, bulbs: bulbs, wire: wire)
+                windowGarlands[item.id] = entry
+            }
+            // 前方的窗口（普通、浮动、最大化的都算）盖住顶边哪一段，灯泡和电线就只画在露出来的部分；
+            // 盖法没变就不必再裁剪
+            let myRaw = orderRawIdx[item.id] ?? Int.max
+            let band = CGRect(x: r.minX, y: r.maxY - 26, width: r.width, height: 27)
+            let covers = frontOccluders.filter { $0.rawIdx < myRaw && $0.rect.intersects(band) }
+                .map { $0.rect.offsetBy(dx: -r.minX, dy: -r.maxY) }
+            let key = covers.map { "\($0)" }.joined(separator: "|")
+            if entry.coverKey != key {
+                entry.coverKey = key
+                clip(entry, to: covers)
             }
         }
+    }
+
+    // MARK: - 窗口上的积雪与彩灯（只给 dev/macos 的遮挡测试用）
+
+    /// 把场景看到的窗口和画在窗口上的积雪、彩灯写成纯文本，存到 `<path>.<display id>`：窗口从前到后，
+    /// 每个窗口前面有哪些窗口，积雪的哪些列、彩灯的哪些灯泡和电线采样点是露出来的。坐标是场景坐标
+    /// （原点在显示器左下角，单位 pt）。只有 `dump=` 测试命令会调用。
+    func writeWindowSnowState(to path: String) {
+        func n(_ v: CGFloat) -> String { String(format: "%.1f", v) }
+        func r(_ rect: CGRect) -> String { "\(n(rect.minX)),\(n(rect.minY)),\(n(rect.width)),\(n(rect.height))" }
+        var lines = ["display id=\(display.id) size=\(n(size.width))x\(n(size.height))"]
+        for (i, item) in order.enumerated() {
+            lines.append("order i=\(i) id=\(item.id) rect=\(r(item.rect)) raw=\(orderRawIdx[item.id].map(String.init) ?? "?")")
+        }
+        for (i, occ) in frontOccluders.enumerated() {
+            lines.append("occluder i=\(i) raw=\(occ.rawIdx) rect=\(r(occ.rect))")
+        }
+        for item in order {
+            guard let p = piles[item.id] else { continue }
+            let visible = p.occ.indices.filter { !p.occ[$0] }
+            lines.append("pile id=\(item.id) x=\(n(p.minX)) top=\(n(p.topY)) w=\(n(p.width)) cols=\(p.occ.count) "
+                         + "visible=\(Self.columnRanges(visible)) snow=\(n(p.h.reduce(0, +)))")
+        }
+        for item in order {
+            guard let g = windowGarlands[item.id] else { continue }
+            let myRaw = orderRawIdx[item.id] ?? Int.max
+            var drawn = 0, exposed = 0, over = 0
+            for b in g.bulbs {
+                let box = Self.bulbSpace(b.pivot.position).offsetBy(dx: g.node.position.x, dy: g.node.position.y)
+                let isExposed = !frontOccluders.contains { $0.rawIdx < myRaw && $0.rect.intersects(box) }
+                let isDrawn = !g.node.isHidden && !b.pivot.isHidden
+                if isExposed { exposed += 1 }
+                if isDrawn { drawn += 1 }
+                if isDrawn && !isExposed { over += 1 }
+            }
+            var wireDrawn = 0
+            g.wire.path.map { $0.applyWithBlock { _ in wireDrawn += 1 } }
+            let wireTotal = Self.garlandWire(width: g.width, sag: 11, swagTargetW: 112).samples.count
+            lines.append("garland id=\(item.id) hidden=\(g.node.isHidden) width=\(n(g.width)) bulbs=\(g.bulbs.count) "
+                         + "drawn=\(drawn) exposed=\(exposed) overCovered=\(over) wireDrawn=\(wireDrawn)/\(wireTotal)")
+        }
+        let file = "\(path).\(display.id)"
+        do {
+            try lines.joined(separator: "\n").write(toFile: file, atomically: true, encoding: .utf8)
+            DebugLog.log("dump: \(lines.count) lines -> \(file)")
+        } catch {
+            DebugLog.log("dump: could not write \(file): \(error)")
+        }
+    }
+
+    /// 列号写成左闭右开的区间：0, 1, 2, 5, 7, 8 → "0-3,5-6,7-9"。
+    private static func columnRanges(_ indices: [Int]) -> String {
+        var ranges: [String] = []
+        var start = -1
+        var end = -1
+        for c in indices + [-1] {
+            if c == end {
+                end = c + 1
+                continue
+            }
+            if start >= 0 { ranges.append("\(start)-\(end)") }
+            start = c
+            end = c + 1
+        }
+        return ranges.isEmpty ? "-" : ranges.joined(separator: ",")
     }
 
     // MARK: 彩蛋动画：偶遇圣诞流星划过夜空

@@ -1964,15 +1964,15 @@ import SpriteKit
         if let directory = LaunchOptions.testSnapshotDirectory {
             for delay in LaunchOptions.testSnapshotDelays {
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                    self?.writeSceneSnapshots(to: directory, after: delay)
+                    self?.writeSceneSnapshots(to: directory, label: "scene-\(Int(delay))s")
                 }
             }
         }
     }
 
-    /// Writes what every overlay renders to `<directory>/scene-<seconds>s-<display id>.png`. It is
+    /// Writes what every overlay renders to `<directory>/<label>-<display id>.png`. It is
     /// the scene alone: the desktop under the transparent overlay is not part of it.
-    private func writeSceneSnapshots(to directory: String, after delay: TimeInterval) {
+    private func writeSceneSnapshots(to directory: String, label: String) {
         let dir = URL(fileURLWithPath: directory, isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -1992,7 +1992,7 @@ import SpriteKit
                 DebugLog.log("snapshot: no PNG from the scene on \(overlay.display.name)")
                 continue
             }
-            let file = dir.appendingPathComponent("scene-\(Int(delay))s-\(overlay.display.id).png")
+            let file = dir.appendingPathComponent("\(label)-\(overlay.display.id).png")
             do {
                 try png.write(to: file)
                 DebugLog.log("snapshot: \(overlay.display.name) id=\(overlay.display.id) "
@@ -2033,6 +2033,10 @@ import SpriteKit
             jinglePill?.isSelectedState = on
         case .aurora:
             auroraSaver.start()
+        case .dump(let path):
+            for overlay in snow.overlays { overlay.scene.writeWindowSnowState(to: path) }
+        case .snapshot(let directory):
+            writeSceneSnapshots(to: directory, label: (directory as NSString).lastPathComponent)
         }
         if settingsShown { refreshSettingsView() }
     }

@@ -89,7 +89,7 @@ final class SnowScene: SKScene {
     let world = SKNode()
     let garlandRoot = SKNode()
     var garlandBulbs: [GarlandBulb] = []
-    var windowGarlands: [Int: (node: SKNode, width: CGFloat, bulbs: [GarlandBulb])] = [:]
+    var windowGarlands: [Int: WindowGarland] = [:]
     var dockPile: Pile?
     var dockRect: CGRect?
     var dockGlassRect: CGRect?

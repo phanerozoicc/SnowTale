@@ -8,7 +8,8 @@
 # every run gets its own lock file (SNOWTALE_LOCK_PATH), keeps its settings in memory
 # (SNOWTALE_TEST_* switches), never takes mouse events (SNOWTALE_TEST_NO_INTERACT), puts no ❄︎ in
 # the menu bar (SNOWTALE_TEST_NO_STATUS_ITEM, so no click meant for a neighbour lands on it), stays
-# silent (SNOWTALE_TEST_MUTE) and is terminated by its own pid — never by process name.
+# silent (SNOWTALE_TEST_MUTE), draws nothing (SNOWTALE_TEST_INVISIBLE: its overlays are transparent,
+# the scenes behind them still run) and is terminated by its own pid — never by process name.
 #
 # What it checks, from the Window Server's window list (dev/macos/overlay-windows.swift):
 #   * exactly one overlay window per selected display, bounds == that display's frame,
@@ -18,7 +19,8 @@
 #   * the sound gate: a forced Santa flyby stays silent unless SNOWTALE_TEST_SOUND=1 is set,
 #     and the music player never starts by itself.
 #
-# Set SNOWTALE_TEST_SCREENSHOT=1 to also save a picture of the desktop (screencapture -x).
+# Set SNOWTALE_TEST_SCREENSHOT=1 to also save a picture of the desktop (screencapture -x); it shows
+# no snow, the overlays being transparent.
 
 set -u
 
@@ -74,13 +76,22 @@ start_app() {
     rm -f "$COMMANDS"
     LOG_START=$(wc -l < "$LOG" | tr -d ' ')
     env SNOWTALE_LOCK_PATH="$WORK/smoke-test.lock" SNOWTALE_DEBUG=1 SNOWTALE_TEST_NO_INTERACT=1 \
-        SNOWTALE_TEST_NO_STATUS_ITEM=1 \
+        SNOWTALE_TEST_NO_STATUS_ITEM=1 SNOWTALE_TEST_INVISIBLE=1 \
         SNOWTALE_TEST_MUTE=1 SNOWTALE_TEST_COMMAND_FILE="$COMMANDS" "$@" "$APP" >> "$LOG" 2>&1 &
     PID=$!
     sleep "$STEP"
 }
 
 run_log() { tail -n +"$((LOG_START + 1))" "$LOG"; }
+
+# wait_for_log <text> <seconds>: returns once this run's log holds the text, or when the time is up
+# (the checks that follow say which). For a line the app writes on its own schedule, such as a
+# forced flyby ten seconds after launch.
+wait_for_log() {
+    local waited=0
+    while [ "$waited" -lt $(($2 * 2)) ] && ! run_log | grep -qF -- "$1"; do sleep 0.5; waited=$((waited + 1)); done
+    sleep 1
+}
 
 # Every on-screen window of our process, as "x,y,w,h" lines.
 onscreen_windows() {
@@ -215,7 +226,7 @@ echo "== 5. sound off (the default): forced Santa + reindeer flybys must stay si
 start_app SNOWTALE_TEST_FORCE_SANTA=2 SNOWTALE_TEST_FORCE_DEER=10
 echo "  pid $PID"
 send "jingle=on"   # 🔔 铃 on: only then does a deer-only flight ask for its bells at all
-sleep "$STEP"       # …and wait for the deer flight (it starts 10 s after launch)
+wait_for_log "scheduler: reindeer flight" 30   # …and wait for the deer flight (it starts 10 s after launch)
 expect_log "Santa chime skipped" "sound: Santa chime skipped"
 expect_log "reindeer bells skipped" "sound: reindeer bells skipped"
 expect_no_log "nothing reached the audio engine" "audio engine running"
@@ -225,7 +236,7 @@ echo "== 6. sound on (SNOWTALE_TEST_SOUND=1, muted through SNOWTALE_TEST_MUTE)"
 start_app SNOWTALE_TEST_SOUND=1 SNOWTALE_TEST_FORCE_SANTA=2 SNOWTALE_TEST_FORCE_DEER=10
 echo "  pid $PID"
 send "jingle=on"
-sleep "$STEP"
+wait_for_log "scheduler: reindeer flight" 30
 expect_log "Santa chime reaches the audio engine, muted" "sound: Santa chime playing (muted by SNOWTALE_TEST_MUTE), audio engine running=true"
 expect_log "reindeer bells reach the audio engine, muted" "sound: reindeer bells playing (muted by SNOWTALE_TEST_MUTE), audio engine running=true"
 expect_no_log "music still never started" "music: starting"

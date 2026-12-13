@@ -46,6 +46,10 @@ enum LaunchOptions {
     /// for its neighbours; the smoke tests drive the copy through `SNOWTALE_TEST_COMMAND_FILE`.
     static var testNoStatusItem: Bool { env["SNOWTALE_TEST_NO_STATUS_ITEM"] == "1" }
 
+    /// `SNOWTALE_TEST_INVISIBLE=1`: the overlays are fully transparent, so a test run that checks
+    /// what the scenes would draw (`dump=`, `snapshot=`) draws nothing on somebody's desktop.
+    static var testInvisible: Bool { env["SNOWTALE_TEST_INVISIBLE"] == "1" }
+
     /// `SNOWTALE_TEST_SNAPSHOT=<dir>`: that many seconds after launch (`SNOWTALE_TEST_SNAPSHOT_DELAY`,
     /// a list such as "6,25"; default 8) every overlay writes what it renders — its scene, without
     /// the desktop under it — to `<dir>/scene-<seconds>s-<display id>.png`. It shows a smoke test what
@@ -153,10 +157,20 @@ enum TestCommand: Equatable {
     /// `jingle=on` / `jingle=off`: 🔔 铃 (bells on deer-only flights).
     case jingle(Bool)
     case aurora
+    /// `dump=<path>`: write what each scene sees — the windows, what lies in front of them, their
+    /// snow and garlands — to `<path>.<display id>`, for the window-occlusion test.
+    case dump(String)
+    /// `snapshot=<directory>`: pictures of what each scene renders, as at launch, named after the
+    /// directory: `<directory>/<name>-<display id>.png`.
+    case snapshot(String)
 
     init?(line: String) {
-        let parts = line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
-        switch (parts.first, parts.count > 1 ? parts[1] : nil) {
+        let parts = line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+        let word = parts.first?.lowercased()
+        let argument = parts.count > 1 ? parts[1] : nil
+        switch (word, argument) {
+        case ("dump", let path?): guard !path.isEmpty else { return nil }; self = .dump(path)
+        case ("snapshot", let path?): guard !path.isEmpty else { return nil }; self = .snapshot(path)
         case ("select", let arg?): self = .select(arg.split(separator: ",").compactMap { UInt32($0) })
         case ("toggle", let arg?): guard let id = UInt32(arg) else { return nil }; self = .toggle(id)
         case ("rebuild", nil): self = .rebuild
@@ -362,6 +376,7 @@ final class DisplayOverlay {
         window.isReleasedWhenClosed = false
         window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 1)
         window.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        window.alphaValue = LaunchOptions.testInvisible ? 0 : 1
 
         view = OverlaySKView(frame: NSRect(origin: .zero, size: display.frame.size))
         view.allowsTransparency = true
