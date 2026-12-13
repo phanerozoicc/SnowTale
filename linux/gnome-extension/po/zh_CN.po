@@ -1,0 +1,104 @@
+# SnowTale GNOME Shell extension — Simplified Chinese (简体中文).
+# This file is distributed under the same license as the SnowTale project.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: snowtale-gnome 1.0\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: \n"
+"PO-Revision-Date: 2026-12-12 17:40+0800\n"
+"Last-Translator: \n"
+"Language-Team: zh_CN\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+#. Top-bar menu: the on/off switch.
+msgid "Snowing"
+msgstr "正在下雪"
+
+#. Top-bar menu: submenu with one check item per monitor.
+msgid "Monitors"
+msgstr "显示器"
+
+#. Top-bar menu.
+msgid "Preferences…"
+msgstr "偏好设置…"
+
+#. Top-bar menu: the short "about" line.
+msgid "SnowTale · silent falling snow"
+msgstr "SnowTale · 安静的飘雪"
+
+#. Monitors submenu.
+msgid "All monitors"
+msgstr "全部显示器"
+
+#. Building block of a monitor label: "Display 2 · DP-1 (primary)".
+msgid "Display"
+msgstr "显示器"
+
+msgid "(primary)"
+msgstr "（主显示器）"
+
+#. Preferences window.
+msgid "SnowTale"
+msgstr "SnowTale"
+
+msgid "General"
+msgstr "常规"
+
+msgid "Pause the snow here or with the snowflake menu in the top bar."
+msgstr "在这里或顶栏的雪花菜单中暂停下雪。"
+
+msgid "Show the snowflake in the top bar"
+msgstr "在顶栏显示雪花图标"
+
+msgid "Keep the top bar clean; every setting stays reachable in this window."
+msgstr "关闭后顶栏更简洁，所有设置仍可在本窗口中调整。"
+
+msgid "Snow over fullscreen windows"
+msgstr "全屏窗口上也显示雪花"
+
+msgid "By default fullscreen videos and games are not covered by snow."
+msgstr "默认情况下，全屏播放的视频和游戏不会被雪花覆盖。"
+
+msgid "Effects"
+msgstr "效果"
+
+msgid "Snowfall"
+msgstr "雪量"
+
+msgid "Flake size"
+msgstr "雪花大小"
+
+msgid "Wind"
+msgstr "风力"
+
+msgid "Sway"
+msgstr "飘摆"
+
+msgid "Performance"
+msgstr "性能"
+
+msgid "Frame rate"
+msgstr "帧率"
+
+msgid "Lower it on slow computers or to save power."
+msgstr "电脑较慢或想省电时可以调低。"
+
+#. Wind slider value: no wind.
+msgid "None"
+msgstr "无风"
+
+#. Wind slider value: "35 %, blowing left".
+msgid " %%, blowing left"
+msgstr "%%，向左吹"
+
+#. Wind slider value: "35 %, blowing right".
+msgid " %%, blowing right"
+msgstr "%%，向右吹"
+
+msgid "Reset to defaults"
+msgstr "恢复默认设置"

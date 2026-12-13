@@ -3,11 +3,14 @@
 ![macOS](https://img.shields.io/badge/macOS-13.0%2B-blue?logo=apple)
 ![Architecture](https://img.shields.io/badge/Arch-Universal%20(Apple%20Silicon%20%2B%20Intel)-brightgreen)
 ![Tech](https://img.shields.io/badge/Built%20With-Swift%20%2B%20SpriteKit-orange?logo=swift)
+![Linux](https://img.shields.io/badge/Linux-Ubuntu%2022.04-yellowgreen?logo=linux)
 ![License](https://img.shields.io/badge/License-MIT-lightgrey)
 
 为你的 Mac 桌面带来一场温暖、可交互、全年无休的冬日圣诞大雪。
 
 无需复杂配置——雪花在所有应用与全屏窗口上方轻盈飘落、在窗口顶部与程序坞（Dock）上缓缓堆积；你可以用手滚雪球、堆雪人、抛甩可爱的圣诞桌面伙伴，看圣诞老人乘驯鹿雪橇飞过夜空撒下礼物，再看 4 款不同涂装的铲雪车驶过屏幕将积雪与悬崖边缘清理干净。
+
+本仓库是 [zeyu-snowtale/SnowTale](https://github.com/zeyu-snowtale/SnowTale) 的 fork，在上游基础上增加了 **macOS 多显示器支持**（可选择在哪些显示器上下雪）并新增 **Linux 版（Ubuntu 22.04）**。Linux 版的安装与使用见 [linux/README.md](linux/README.md)。
 
 ---
 
@@ -15,10 +18,16 @@
 
 本项目提供的安装包均在作者设备上测试：MacBook Air M5，macOS 26.5。其他机型 / 系统版本未经过测试，如遇 Bug，请下载源码自行修复，谢谢支持。
 
+多显示器支持在 macOS 27.2（Apple Silicon，内置显示器 + 外接显示器）上测试；Linux 版在 Ubuntu 22.04 容器内测试（GNOME Shell 42.9、Xvfb），未在真实机器上测试。
+
 ---
 
 ## ✨ 核心特性
 
+- **多显示器（每个显示器各自下雪）**
+  - 每个选中的显示器各有一层独立的雪；在面板底部的「🖥 显示器」卡片或 `❄︎` 快捷菜单里逐个勾选，支持多选，默认全部，选择会被记住（至少保留一个）。
+  - 接入或拔掉显示器、修改分辨率或排列后自动重建；全屏避让按显示器各自判断。
+  - 程序坞（Dock）积雪与桌面伙伴只出现在 Dock 所在的显示器上，摆放在 Dock 两侧的圣诞树同理。
 - **三层景深暖夜飘雪**
   - 柔光圆雪粒与六角冰晶雪花混飞，带高空透视缩放与落地暖金微闪。
   - 下雪强度（`40` ~ `950`）、雪花大小、左右风向、积雪厚度均可实时调节。
@@ -27,6 +36,7 @@
   - 鼠标横向划过积雪即可滚出雪球，长按拖拽抛起；**三颗雪球叠放即可自动合成戴胡萝卜鼻子与红围巾的小雪人**。
   - 雪球与完整雪人可以从上层窗口滑落并安稳掉落在下方窗口上；跌落至地面或从高处重重砸落 Dock 时会逼真碎裂成散雪。
   - 快速拖动窗口会将顶部积雪与摆件震飞散落。
+  - 窗口顶部的积雪与彩灯只画在没被前方窗口挡住的部分，窗口移动或切换前后时实时更新。
 - **6 位圣诞桌面伙伴（Desktop Pets）**
   - 小狗、企鹅、麋鹿、姜饼人、北极熊、小精灵——自由增减数量（每位 0–3 只）。
   - 支持 Q 弹果冻拖拽、高抛自动撑开降落伞、90° 吸附在窗口侧壁攀爬、圣诞蝴蝶结云梯以及发射雪球大炮互动。
@@ -36,18 +46,20 @@
 - **驯鹿雪橇、圣诞树、彩灯与壁炉屏保**
   - 顶部桌面与窗口顶边可悬挂 4 种配色的呼吸闪烁圣诞彩灯串。
   - Dock 两侧 / 屏幕底部可摆放会随礼物越挂越多而长大的圣诞树，挂满后华丽抖落礼盒。
-  - 高空飞过的圣诞老人与 4 只驯鹿雪橇伴随钟琴与雪橇金铃和弦音效，沿途抛撒圣诞礼物。
-  - 内置**圣诞八音盒**（5 首正版 CC-BY 4.0 原声圣诞曲目，支持导入本地 MP3 / M4A / WAV）与**温馨圣诞木屋实景屏保**。
+  - 高空飞过的圣诞老人与 4 只驯鹿雪橇伴随钟琴与雪橇金铃和弦音效，沿途抛撒圣诞礼物。**音效默认关闭**，可在「圣诞伙伴与装饰」卡片的「🔔 音效」开关里打开。
+  - 内置**圣诞八音盒**（5 首正版 CC-BY 4.0 原声圣诞曲目，支持导入本地 MP3 / M4A / WAV）与**温馨圣诞木屋实景屏保**。音乐**默认不播放**，只在音乐盒里点击时才播放。
 
 ---
 
 ## 📦 下载与安装
 
-### 方式一：直接下载 DMG 安装包（推荐）
+### 方式一：直接下载 DMG 安装包
 
 适用系统：**macOS 13.0 (Ventura) 及以上**（原生支持 **Apple Silicon M 系列**与 **Intel Mac** 通用二进制）。
 
-1. 前往仓库右侧 **Releases** 下载最新的 `SnowTale.dmg`（或使用本仓库根目录中的 `SnowTale.dmg`）。
+上游 [Releases](https://github.com/zeyu-snowtale/SnowTale/releases) 中的 `SnowTale.dmg` 是原版，只支持单个显示器。需要多显示器支持时请用方式二从本仓库源码构建，或构建后运行 `bash make-dmg.sh` 自行打包。
+
+1. 拿到 `SnowTale.dmg`。
 2. 双击打开 `SnowTale.dmg`，将左侧 **`SnowTale.app`** 拖入右侧 **`Applications（应用程序）`** 文件夹。
 
 > **首次打开安全提示说明（因个人开源应用未支付苹果开发者公证年费）：**
@@ -80,8 +92,10 @@ zsh build.sh
 运行后屏幕右上角菜单栏会出现常驻雪花图标 **`❄︎`**：
 
 - **点击 `❄︎` 图标**：打开不抢前台焦点的悬浮控制面板（可随时调节天气、雪球、铲雪车、彩灯、圣诞树、桌面伙伴、音乐与屏保，点击面板外任意位置或再按 `Esc` 收起）。
+- **多显示器**：面板底部的「🖥 显示器」卡片里每个显示器一个开关（接入两个及以上显示器时才出现）；右键点击或双击 `❄︎` 打开快捷菜单，里面也有同样的开关。至少保留一个显示器下雪。
+- **声音默认关闭**：「🔔 音效」（圣诞老人钟琴、驯鹿铃铛）默认关闭，可在面板或快捷菜单里打开；圣诞八音盒只在音乐盒里点击时才播放。
 - **开机自启**：面板底部一键开关，通过用户级 LaunchAgent 实现免签名稳定开机自启。
-- **全屏避让 / 省电模式**：支持自动检测全屏视频隐藏覆盖层，也可开启省电模式降低帧率。
+- **全屏避让 / 省电模式**：支持自动检测全屏视频隐藏覆盖层，也可开启省电模式降低帧率（正常 60 fps，省电模式 30 fps）。
 - **完全离线、零隐私采集**：整套应用无任何联网请求或遥测代码。
 
 ---
@@ -100,11 +114,22 @@ zsh build.sh
 │   ├── SnowScene+Buddies.swift  # 6 位圣诞桌面伙伴 AI、果冻拖拽、降落伞与雪球大炮
 │   ├── Screensaver.swift        # 透明穿透全屏窗口、设置面板壳体与木屋实景屏保
 │   ├── PanelUI.swift            # 深色磨砂 Bento 卡片、自定义滑块与开关控件
-│   └── AppDelegate.swift        # 菜单栏控制中心、UI 状态同步与开机自启管理
+│   ├── AppDelegate.swift        # 菜单栏控制中心、UI 状态同步与开机自启管理
+│   └── MultiDisplay.swift       # 显示器信息与坐标换算、每屏覆盖窗口、跨屏共用的定时事件调度
 ├── assets/
 │   ├── AppIcon.icns             # 应用图标
 │   ├── screensaver_bg.jpg       # 圣诞木屋屏保背景摄影图
 │   └── music/                   # 5 首 CC-BY 4.0 内置圣诞原声 MP3
+├── dev/macos/
+│   ├── smoke-test.sh            # 多显示器冒烟测试（测试实例与真实偏好、菜单栏互不相干）
+│   ├── occlusion-test.sh        # 窗口遮挡测试：被前方窗口挡住的积雪和彩灯不再画出来
+│   ├── occlusion-check.py       # 核对遮挡测试导出的状态
+│   ├── window-fixture.swift     # 遮挡测试用的不可见窗口
+│   └── overlay-windows.swift    # 列出显示器与覆盖窗口的小探针
+├── linux/                       # Linux 版（Ubuntu 22.04）
+│   ├── README.md
+│   ├── x11/                     # X11 版：Go 编写的独立应用
+│   └── gnome-extension/         # GNOME 42 Shell 扩展（Wayland / Xorg）
 ├── bin/cli.js                   # Node CLI 启动与缓存编译入口
 ├── build.sh                     # 源码快速编译运行脚本
 ├── make-app.sh                  # Universal (arm64 + x86_64, macOS 13.0+) .app 构建脚本
@@ -119,12 +144,12 @@ zsh build.sh
 ## 📜 开源协议与鸣谢
 
 - 本项目基于 [MIT License](LICENSE) 开源。
+- 本仓库 fork 自 [zeyu-snowtale/SnowTale](https://github.com/zeyu-snowtale/SnowTale)，原创意为上游作者 Shi Yike 所有；本仓库新增的多显示器支持与 Linux 版同样以 MIT 协议开源。
 - 桌面飘雪创意与基础物理灵感源自开源项目 [yike-shi/WINTER_IS_COMING](https://github.com/yike-shi/WINTER_IS_COMING)。
 - 内置 5 首圣诞原声曲目（*We Wish You a Merry Christmas*、*Jingle Bells*、*Deck the Halls B*、*Silent Night*、*Dance of the Sugar Plum Fairies*）由 **Kevin MacLeod** ([incompetech.com](https://incompetech.com/)) 创作，基于 **Creative Commons: By Attribution 4.0 (CC BY 4.0)** 许可免费使用。
 
 ## ☕ 打赏
 
-如果 SnowTale 对你有帮助，欢迎请作者喝杯咖啡：
+如果 SnowTale 对你有帮助，欢迎请上游作者喝杯咖啡（打赏码属于上游作者）：
 
 <img src="assets/donate-alipay.jpg" width="300" alt="支付宝打赏码">
-

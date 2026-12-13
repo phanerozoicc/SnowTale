@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SnowTale top-bar icon (symbolic: the shell recolours it with the theme's foreground colour). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <g fill="none" stroke="#bebebe" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M8 1.5v13M2.4 4.75l11.2 6.5M13.6 4.75l-11.2 6.5"/>
+    <path d="M6.6 2.6L8 4l1.4-1.4M6.6 13.4L8 12l1.4 1.4"/>
+    <path d="M13.38 6.51L11.46 6l-.48-1.91M13.38 9.49L11.46 10l-.48 1.91"/>
+    <path d="M2.62 9.49L4.54 10l-.48 1.91M2.62 6.51L4.54 6l-.48-1.91"/>
+  </g>
+</svg>
