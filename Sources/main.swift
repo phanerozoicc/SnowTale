@@ -3,6 +3,7 @@ import Cocoa
 MainActor.assumeIsolated {
     // Smoke-test overrides, before anything reads a setting.
     Persisted.applyTestOverrides()
+    Persisted.loadCrew()
     let app = NSApplication.shared
 
     // Developer check: `WinterIsComing --render-settings-png <file>` writes the settings panel to a

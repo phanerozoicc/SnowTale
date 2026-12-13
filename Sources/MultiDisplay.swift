@@ -98,6 +98,12 @@ enum Persisted {
     static let soundEffectsKey = "wic_sound_effects_enabled"
     /// `[Int]` of `CGDirectDisplayID`s that should get snow; missing or unmatched = every display.
     static let selectedDisplayIDsKey = "wic_selected_display_ids"
+    /// "🪂 自动串门" and its pace (0 少 / 1 中 / 2 多). On and "中" until the user picks otherwise.
+    static let buddyVisitingKey = "wic_buddy_visiting_enabled"
+    static let buddyVisitFrequencyKey = "wic_buddy_visit_frequency"
+    /// The crew: its switch and how many of each kind there are on the whole computer.
+    static let dockBuddyEnabledKey = "wic_dock_buddy_enabled"
+    static let buddyCountsKey = "wic_buddy_counts"
 
     private static let defaults: UserDefaults = .standard
     /// Where a test run keeps its settings instead of the user's preferences (see `write`).
@@ -117,10 +123,53 @@ enum Persisted {
         write(ids.map(Int.init), to: selectedDisplayIDsKey)
     }
 
+    static var buddyVisitingEnabled: Bool {
+        get { (read(buddyVisitingKey) as? Bool) ?? true }
+        set { write(newValue, to: buddyVisitingKey) }
+    }
+
+    /// Anything but 0, 1 or 2 counts as "中".
+    static var buddyVisitFrequency: Int {
+        get {
+            let saved = (read(buddyVisitFrequencyKey) as? Int) ?? 1
+            return (0...2).contains(saved) ? saved : 1
+        }
+        set { write(newValue, to: buddyVisitFrequencyKey) }
+    }
+
+    static var dockBuddyEnabled: Bool {
+        get { (read(dockBuddyEnabledKey) as? Bool) ?? true }
+        set { write(newValue, to: dockBuddyEnabledKey) }
+    }
+
+    /// Six counts of 0...3. Anything else that was saved counts as never set: the default crew.
+    static var buddyCounts: [Int] {
+        get {
+            guard let saved = read(buddyCountsKey) as? [Int], saved.count == 6 else { return [1, 1, 1, 1, 1, 1] }
+            return saved.map { max(0, min(3, $0)) }
+        }
+        set { write(newValue, to: buddyCountsKey) }
+    }
+
+    /// The crew as it was left, read once at launch (main.swift, right after `applyTestOverrides()`).
+    static func loadCrew() {
+        Cfg.dockBuddyEnabled = dockBuddyEnabled
+        Cfg.buddyCounts = buddyCounts
+        Cfg.buddyVisitingEnabled = buddyVisitingEnabled
+        Cfg.buddyVisitFrequency = buddyVisitFrequency
+    }
+
     /// Applies the `SNOWTALE_TEST_*` overrides for this process only.
     static func applyTestOverrides() {
         if LaunchOptions.testSoundEnabled { testOverrides[soundEffectsKey] = true }
         if let ids = LaunchOptions.testDisplaySelection { testOverrides[selectedDisplayIDsKey] = ids.map(Int.init) }
+        if LaunchOptions.isTestRun {
+            // The crew and 自动串门 as a fresh install has them, whatever this Mac's own settings are.
+            testOverrides[dockBuddyEnabledKey] = true
+            testOverrides[buddyCountsKey] = [1, 1, 1, 1, 1, 1]
+            testOverrides[buddyVisitingKey] = true
+            testOverrides[buddyVisitFrequencyKey] = 1
+        }
         if !testOverrides.isEmpty {
             DebugLog.log("test overrides active: \(testOverrides.keys.sorted().joined(separator: ", "))")
         }
@@ -167,9 +216,15 @@ enum TestCommand: Equatable {
     /// `snapshot=<directory>`: pictures of what each scene renders, as at launch, named after the
     /// directory: `<directory>/<name>-<display id>.png`.
     case snapshot(String)
-    /// `visit`: one random strolling ground buddy parachutes onto another display, right now.
-    /// Only the smoke tests send this — nothing in the app's UI ever will.
+    /// `visit`: one random strolling ground buddy parachutes onto another display, right now —
+    /// what the timer would do, so nothing happens while 自动串门 is off. Only the smoke tests
+    /// send this.
     case visit
+    /// `autovisit=on` / `autovisit=off`: the 🪂 自动串门 pills, as one switch.
+    case autoVisit(Bool)
+    /// `crew=<kind>:<count>[,<kind>:<count>]`: how many of each kind (0小狗 … 5小精灵) there are
+    /// on the whole computer, set exactly as the chips set it; the crew is then put where it belongs.
+    case crew([Int: Int])
 
     init?(line: String) {
         let parts = line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
@@ -179,6 +234,17 @@ enum TestCommand: Equatable {
         case ("dump", let path?): guard !path.isEmpty else { return nil }; self = .dump(path)
         case ("snapshot", let path?): guard !path.isEmpty else { return nil }; self = .snapshot(path)
         case ("visit", nil): self = .visit
+        case ("autovisit", "on"): self = .autoVisit(true)
+        case ("autovisit", "off"): self = .autoVisit(false)
+        case ("crew", let arg?):
+            var changes: [Int: Int] = [:]
+            for pair in arg.split(separator: ",") {
+                let parts = pair.split(separator: ":").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+                guard parts.count == 2, (0..<6).contains(parts[0]), (0...3).contains(parts[1]) else { return nil }
+                changes[parts[0]] = parts[1]
+            }
+            guard !changes.isEmpty else { return nil }
+            self = .crew(changes)
         case ("select", let arg?): self = .select(arg.split(separator: ",").compactMap { UInt32($0) })
         case ("toggle", let arg?): guard let id = UInt32(arg) else { return nil }; self = .toggle(id)
         case ("rebuild", nil): self = .rebuild
@@ -692,41 +758,62 @@ final class SnowCoordinator {
     private let buddyWalkAcrossChance: Double = 0.72
     /// Per-edge cooldown already lives on the buddy; this schedules when ANY buddy of a display
     /// may next parachute off it, so the sky never rains crew members. Visits are rare but
-    /// regular: the first one comes 45–80 s after startup (soon enough to be discovered),
-    /// later ones every 100–200 s per display.
+    /// regular; how regular is the 🪂 自动串门 setting (see `visitPace`).
     private var nextParachuteVisitAt: [CGDirectDisplayID: TimeInterval] = [:]
+
+    /// Seconds before a display's first parachute visit, and between later ones, for the three
+    /// paces of the 🪂 自动串门 pills. "中" is the rhythm the app has always had.
+    private var visitPace: (first: ClosedRange<TimeInterval>, then: ClosedRange<TimeInterval>) {
+        if LaunchOptions.testFastMigration { return (2...4, 4...7) }
+        switch Cfg.buddyVisitFrequency {
+        case 0: return (150...240, 240...420)
+        case 2: return (18...36, 36...80)
+        default: return (45...80, 100...200)
+        }
+    }
+
+    /// The panel switched 自动串门 off and on, or changed its pace: every display then waits a
+    /// fresh first-visit interval, so a new setting never drops a buddy the instant it is chosen.
+    func visitPaceChanged() {
+        nextParachuteVisitAt.removeAll()
+    }
 
     /// Once in a while a buddy that has been strolling its display for a while takes the sky road
     /// to another one — the parachute covers arrangements where no edge is walkable (displays
     /// stacked vertically, or offset diagonally). Rate-limited per display, so the sky never
-    /// rains crew members.
+    /// rains crew members. Does nothing while 自动串门 is off.
     func maybeSendBuddyVisiting(_ buddy: SnowScene.SnowBuddy, of scene: SnowScene) {
-        guard buddy.migrateCooldown <= 0 else { return }
+        guard Cfg.buddyVisitingEnabled, buddy.migrateCooldown <= 0 else { return }
         let others = visitableScenes(than: scene)
         guard !others.isEmpty else { return }
         let now = CACurrentMediaTime()
         let id = scene.display.id
-        let (firstMin, firstMax, thenMin, thenMax): (TimeInterval, TimeInterval, TimeInterval, TimeInterval) =
-            LaunchOptions.testFastMigration ? (2, 4, 4, 7) : (45, 80, 100, 200)
+        let pace = visitPace
         if nextParachuteVisitAt[id] == nil {
-            nextParachuteVisitAt[id] = now + rnd(CGFloat(firstMin), CGFloat(firstMax))
+            nextParachuteVisitAt[id] = now + TimeInterval(rnd(CGFloat(pace.first.lowerBound), CGFloat(pace.first.upperBound)))
             return
         }
         guard now >= nextParachuteVisitAt[id]! else { return }
-        nextParachuteVisitAt[id] = now + rnd(CGFloat(thenMin), CGFloat(thenMax))
+        nextParachuteVisitAt[id] = now + TimeInterval(rnd(CGFloat(pace.then.lowerBound), CGFloat(pace.then.upperBound)))
         guard let target = others.randomElement() else { return }
+        parachute(buddy, from: scene, to: target)
+        DebugLog.log("buddy \(buddy.kind) parachuted onto display \(target.display.id)")
+    }
+
+    /// One buddy leaves `scene` and comes down with its parachute somewhere along the top of `target`.
+    private func parachute(_ buddy: SnowScene.SnowBuddy, from scene: SnowScene, to target: SnowScene) {
         let margin: CGFloat = 70
         let x = target.size.width > margin * 2 + 40 ? rnd(margin, target.size.width - margin) : target.size.width * 0.5
         removeBuddyForMigration(buddy, from: scene)
         target.spawnParachutingBuddy(kind: buddy.kind, droppingAtX: x)
-        DebugLog.log("buddy \(buddy.kind) parachuted onto display \(target.display.id)")
     }
 
     /// Called every frame for a strolling buddy. Returns true — and performs the handoff — when the
     /// buddy's x means it has reached a walkable display edge and luck sends it across. The caller
-    /// must not touch the buddy after a true return: it lives on another display now.
+    /// must not touch the buddy after a true return: it lives on another display now. While
+    /// 自动串门 is off the edge behaves as if nothing bordered it: the buddy turns back or climbs.
     func buddy(_ buddy: SnowScene.SnowBuddy, of scene: SnowScene, reachedEdgeAtX x: CGFloat) -> Bool {
-        guard buddy.migrateCooldown <= 0 else { return false }
+        guard Cfg.buddyVisitingEnabled, buddy.migrateCooldown <= 0 else { return false }
         // The ground strip never reaches the very corner of the screen: it stops 28 pt short
         // where the Dock sits and 40 pt short elsewhere, so a buddy pressed against the clamp
         // is at x == 28 or x == 40 (mirrored on the right). 44 pt of tolerance covers both.
@@ -759,24 +846,165 @@ final class SnowCoordinator {
         scene.removeSingleBuddy(buddy, animated: false)
     }
 
-    /// The `visit` test command: pick any strolling ground buddy anywhere and make it parachute
-    /// onto another display immediately, ignoring cooldowns. Returns what happened for the log.
-    func forceBuddyVisitForTest() -> String {
-        for scene in scenes {
-            let others = visitableScenes(than: scene)
-            guard !others.isEmpty else { continue }
-            let candidates = scene.buddies.filter {
-                !$0.prefersDock && $0.windowPile == nil && !$0.falling &&
-                $0.wallSide == 0 && $0.ladderProgress < 0 && $0.ladderNode == nil
-            }
-            guard let buddy = candidates.randomElement(), let target = others.randomElement() else { continue }
-            let margin: CGFloat = 70
-            let x = target.size.width > margin * 2 + 40 ? rnd(margin, target.size.width - margin) : target.size.width * 0.5
-            removeBuddyForMigration(buddy, from: scene)
-            target.spawnParachutingBuddy(kind: buddy.kind, droppingAtX: x)
-            return "buddy \(buddy.kind) parachuted from display \(scene.display.id) onto \(target.display.id) (test-forced)"
+    /// A visit somebody asked for: who went, and between which displays.
+    struct BuddyVisit {
+        let kind: SnowScene.BuddyKind
+        let from: SnowScene
+        let to: SnowScene
+    }
+
+    /// One visit right now, for the panel's 🪂 button. Strolling ground buddies go first; if not
+    /// one is strolling anywhere, a buddy resting on a Dock or window pile is called away. The
+    /// visitor comes down on the display under the mouse — the one whose panel was just clicked —
+    /// when a buddy on another display can make it. Nil when nobody can travel: a single display,
+    /// or every other display is under a fullscreen app.
+    func sendBuddyVisitingNow() -> BuddyVisit? {
+        let here = scenes.first { $0.display.frame.contains(NSEvent.mouseLocation) }
+        let able = { (scene: SnowScene, buddy: SnowScene.SnowBuddy) in
+            !buddy.falling && scene.draggedBuddy !== buddy && buddy.wallSide == 0
         }
-        return "visit: no strolling ground buddy available anywhere"
+        let strolling = { (scene: SnowScene, buddy: SnowScene.SnowBuddy) in
+            able(scene, buddy) && !buddy.prefersDock && buddy.windowPile == nil && buddy.ladderProgress < 0
+        }
+        for canGo in [strolling, able] {
+            let travellers = scenes.flatMap { scene in scene.buddies.filter { canGo(scene, $0) }.map { (scene, $0) } }
+            for ontoHere in [true, false] {
+                for (scene, buddy) in travellers.shuffled() {
+                    let options = visitableScenes(than: scene)
+                    let target = ontoHere ? options.first { $0 === here } : options.randomElement()
+                    guard let target else { continue }
+                    parachute(buddy, from: scene, to: target)
+                    return BuddyVisit(kind: buddy.kind, from: scene, to: target)
+                }
+            }
+        }
+        return nil
+    }
+
+    /// The `visit` test command: what the parachute timer would do, done right now and ignoring
+    /// cooldowns — so nothing at all while 自动串门 is off. Returns what happened for the log.
+    func forceBuddyVisitForTest() -> String {
+        guard Cfg.buddyVisitingEnabled else { return "visit: automatic visiting is switched off" }
+        guard let visit = sendBuddyVisitingNow() else { return "visit: no buddy able to travel" }
+        return "buddy \(visit.kind) parachuted from display \(visit.from.display.id) onto \(visit.to.display.id) (test-forced)"
+    }
+
+    // MARK: - The crew and its displays
+
+    /// Set once the crew has been put on the displays. Until then the Dock frame arriving must not
+    /// shuffle it (see `dockMovedToAnotherDisplay()`).
+    private var crewSettled = false
+
+    /// Called from every scene's `stepBuddies`: the scenes exist and are running, so the crew can
+    /// be put on the displays. A display that sits under a fullscreen app never gets there; the
+    /// first display that does run does it for all of them.
+    func settleCrewIfNeeded() {
+        guard !crewSettled else { return }
+        settleCrew(reason: "startup")
+    }
+
+    /// `Cfg.buddyCounts` is the crew of the whole computer, one number per kind. This puts every
+    /// buddy on the display it belongs to: those who love the Dock all sit on the display that has
+    /// it, the rest get a share of each display proportional to its area. Only the difference to
+    /// that picture is spawned or seen off, so buddies already in the right place stay put. Runs
+    /// at startup, when a display joins or leaves, when the Dock moves, and at the crew's switch.
+    func settleCrew(reason: String) {
+        crewSettled = true
+        while Cfg.buddyCounts.count < SnowScene.BuddyKind.allCases.count { Cfg.buddyCounts.append(1) }
+        let scenes = self.scenes
+        guard !scenes.isEmpty else { return }
+        if !Cfg.dockBuddyEnabled {
+            for scene in scenes where !scene.buddies.isEmpty { scene.removeAllBuddies() }
+            return
+        }
+        let shares = crewShares(scenes)
+        var joined = 0, seenOff = 0
+        for kind in SnowScene.BuddyKind.allCases {
+            let targets = crewTargets(kind: kind, total: Cfg.buddyCounts[kind.rawValue], scenes: scenes, shares: shares)
+            var counts = scenes.map { $0.buddies.filter { $0.kind == kind }.count }
+            // Seen off from the display that has the most above its share …
+            while let i = furthest(counts, from: targets, over: true), counts[i] > targets[i],
+                  let buddy = scenes[i].buddies.last(where: { $0.kind == kind }) {
+                scenes[i].removeSingleBuddy(buddy, animated: true)
+                counts[i] -= 1
+                seenOff += 1
+            }
+            // … and new ones pop in where the most are missing.
+            while let i = furthest(counts, from: targets, over: false), targets[i] > counts[i] {
+                scenes[i].spawnSingleBuddy(kind: kind, nth: counts[i], animatePop: true)
+                counts[i] += 1
+                joined += 1
+            }
+        }
+        if joined > 0 || seenOff > 0 {
+            let perDisplay = scenes.map { "\($0.display.id)=\($0.buddies.count)" }.joined(separator: " ")
+            DebugLog.log("crew: \(perDisplay) after \(reason) (\(joined) joined, \(seenOff) seen off)")
+        }
+    }
+
+    /// The panel's − and + on one kind, with `Cfg.buddyCounts` already holding the new number:
+    /// one buddy is seen off from the display that has the most above its share, or pops in on the
+    /// one that is furthest below it. Nothing else moves. Returns whether a buddy went or came.
+    @discardableResult
+    func adjustCrew(kind: SnowScene.BuddyKind, by delta: Int) -> Bool {
+        let scenes = self.scenes
+        guard delta != 0, !scenes.isEmpty else { return false }
+        let targets = crewTargets(kind: kind, total: max(0, Cfg.buddyCounts[kind.rawValue]), scenes: scenes, shares: crewShares(scenes))
+        let counts = scenes.map { $0.buddies.filter { $0.kind == kind }.count }
+        if delta < 0 {
+            guard let i = furthest(counts, from: targets, over: true), counts[i] > targets[i],
+                  let buddy = scenes[i].buddies.last(where: { $0.kind == kind }) else { return false }
+            scenes[i].removeSingleBuddy(buddy, animated: true)
+            return true
+        }
+        guard let i = furthest(counts, from: targets, over: false), targets[i] > counts[i] else { return false }
+        scenes[i].spawnSingleBuddy(kind: kind, nth: counts[i], animatePop: true)
+        return true
+    }
+
+    /// The Dock turned out to be on another display than this scene assumed: the Dock lovers
+    /// belong there now. Before the crew is settled the usual paths already place it correctly.
+    func dockMovedToAnotherDisplay() {
+        guard crewSettled else { return }
+        // Next turn, once the Dock's pile of snow is in place on its new display.
+        DispatchQueue.main.async { [weak self] in self?.settleCrew(reason: "the Dock moved") }
+    }
+
+    /// How much of the crew each scene's display gets: its share of the total display area.
+    private func crewShares(_ scenes: [SnowScene]) -> [CGFloat] {
+        let areas = scenes.map { max(1, $0.display.frame.width * $0.display.frame.height) }
+        let total = areas.reduce(0, +)
+        return areas.map { $0 / total }
+    }
+
+    /// Of a kind's `total`, how many belong on each scene. Dock lovers all sit on the display that
+    /// has the Dock when there is one. The others are dealt by largest remainder: every display
+    /// gets the whole buddies of its quota, and those left over go to whoever came closest to
+    /// the next full one (ties to the larger display) — so three buddies on two displays never
+    /// end up three-and-none.
+    private func crewTargets(kind: SnowScene.BuddyKind, total: Int, scenes: [SnowScene], shares: [CGFloat]) -> [Int] {
+        guard total > 0 else { return shares.map { _ in 0 } }
+        if kind.lovesDock, let dock = scenes.firstIndex(where: { $0.hostsDock }) {
+            return scenes.indices.map { $0 == dock ? total : 0 }
+        }
+        let quotas = shares.map { CGFloat(total) * $0 }
+        var result = quotas.map { Int($0.rounded(.down)) }
+        let left = total - result.reduce(0, +)
+        let byRemainder = quotas.indices.sorted { a, b in
+            let ra = quotas[a] - CGFloat(result[a]), rb = quotas[b] - CGFloat(result[b])
+            return ra != rb ? ra > rb : shares[a] > shares[b]
+        }
+        for i in byRemainder.prefix(left) { result[i] += 1 }
+        return result
+    }
+
+    /// Which scene is furthest above (`over`) or below its target.
+    private func furthest(_ counts: [Int], from targets: [Int], over: Bool) -> Int? {
+        counts.indices.max { a, b in
+            let da = over ? counts[a] - targets[a] : targets[a] - counts[a]
+            let db = over ? counts[b] - targets[b] : targets[b] - counts[b]
+            return da < db
+        }
     }
 
     func owns(window: NSWindow) -> Bool {
@@ -870,8 +1098,12 @@ final class SnowCoordinator {
                 next.append(makeOverlay(display))
             }
         }
+        let before = Set(overlays.map(\.display.id))
         for overlay in overlays where !next.contains(where: { $0 === overlay }) { remove(overlay) }
         overlays = next
+        // A display joined or left, and its share of the crew goes with it. (At startup the crew
+        // is not placed yet; the first strolling frame does that for all displays at once.)
+        if crewSettled, before != Set(overlays.map(\.display.id)) { settleCrew(reason: reason) }
         updateFullscreenMonitor()
         DebugLog.log("overlays: \(overlays.count) active after \(reason): \(overlays.map { "\($0.display.name)#\($0.display.id)" }.joined(separator: ", "))")
     }

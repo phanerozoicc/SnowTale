@@ -4,27 +4,10 @@ import SpriteKit
 extension SnowScene {
     // MARK: - 圣诞桌面卡通伙伴群（6 位原创角色：小萌狗 / 小企鹅 / 小麋鹿 / 姜饼人 / 北极熊 / 小精灵）
 
-    /// Every display gets its own crew of buddies. Those who prefer the Dock simply live on the
-    /// ground where there is no Dock; once settled they may wander onto neighbouring displays.
-    func setupBuddiesIfNeeded() {
-        while Cfg.buddyCounts.count < BuddyKind.allCases.count { Cfg.buddyCounts.append(1) }
-        if !Cfg.dockBuddyEnabled {
-            removeAllBuddies()
-            return
-        }
-        guard buddies.isEmpty else { return }
-        if Cfg.buddyCounts.reduce(0, +) == 0 {
-            Cfg.buddyCounts = Array(repeating: 1, count: BuddyKind.allCases.count)
-        }
-        for (idx, kind) in BuddyKind.allCases.enumerated() {
-            let cnt = max(0, min(3, Cfg.buddyCounts[idx]))
-            for nth in 0..<cnt {
-                spawnSingleBuddy(kind: kind, nth: nth, animatePop: false)
-            }
-        }
-    }
-
-    private func removeAllBuddies() {
+    /// Takes the whole crew off this display at once: the crew's switch, turned off
+    /// (`SnowCoordinator.settleCrew`). Which display a buddy lives on is the coordinator's
+    /// business — the crew is one for the whole computer.
+    func removeAllBuddies() {
         for b in buddies {
             b.ladderNode?.removeFromParent()
             b.parachuteNode?.removeFromParent()
@@ -40,7 +23,7 @@ extension SnowScene {
         let dockTop = dockPile?.topY ?? 0
         let dockL = dockPile?.minX ?? size.width * 0.24
         let dockW = dockPile?.width ?? size.width * 0.52
-        let prefersDock = (kind == .puppy || kind == .penguin || kind == .elf)
+        let prefersDock = kind.lovesDock
         let side: CGFloat = (kind == .puppy || kind == .reindeer || (kind == .polarBear && nth % 2 == 0)) ? -1 : 1
         let x: CGFloat
         let y: CGFloat
@@ -74,25 +57,6 @@ extension SnowScene {
             spawnBurstParticles(at: CGPoint(x: x, y: y + 26), hearts: true)
         }
         return buddy
-    }
-
-    /// 自由选择保留/移除某位圣诞伙伴，或增加更多同款伙伴（每种 0...3 位，总计最多 14 位）。
-    /// Count bookkeeping lives in `Cfg` and is the app's job (see `AppDelegate.adjustBuddy`);
-    /// this only makes one buddy of `kind` pop in or shrink away on THIS display. Returns whether
-    /// a buddy was actually added or removed, so the app can keep the global count in sync.
-    @discardableResult
-    func applyBuddyDelta(kind: BuddyKind, delta: Int) -> Bool {
-        guard Cfg.dockBuddyEnabled else { return false }
-        if delta > 0 {
-            let existing = buddies.filter { $0.kind == kind }.count
-            spawnSingleBuddy(kind: kind, nth: existing, animatePop: true)
-            return true
-        }
-        if let rmIdx = buddies.lastIndex(where: { $0.kind == kind }) {
-            removeSingleBuddy(buddies[rmIdx], animated: true)
-            return true
-        }
-        return false
     }
 
     /// Takes a buddy away from this scene with the shrink-and-fade farewell.
@@ -165,11 +129,6 @@ extension SnowScene {
         buddy.root.position = CGPoint(x: x, y: buddy.y)
         spawnBurstParticles(at: CGPoint(x: x, y: buddy.y - 10), hearts: true)
         return buddy
-    }
-
-    func setDockBuddyEnabled(_ on: Bool) {
-        Cfg.dockBuddyEnabled = on
-        setupBuddiesIfNeeded()
     }
 
     /// 创建 4 位原创圣诞冬季卡通伙伴（完全原创矢量绘制，零版权侵权风险）
@@ -1033,7 +992,7 @@ extension SnowScene {
 
     func stepBuddies(_ dt: CGFloat) {
         guard Cfg.dockBuddyEnabled else { return }
-        setupBuddiesIfNeeded()
+        coordinator?.settleCrewIfNeeded()
         let m = mouseLocation
 
         for b in buddies {

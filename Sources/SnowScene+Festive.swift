@@ -339,7 +339,8 @@ extension SnowScene {
         var lines = ["display id=\(display.id) size=\(n(size.width))x\(n(size.height))"]
         lines.append("state fullscreen=\(hasFullscreenApp) groundHidden=\(ground?.body.isHidden ?? true) "
                      + "buddies=\(buddies.count) buddiesHidden=\(buddies.filter { $0.root.isHidden }.count) hostsDock=\(hostsDock)")
-        lines.append("buddies " + buddies.map { "\(Int($0.root.position.x)),\(Int($0.root.position.y))" }.joined(separator: ";"))
+        // Each buddy as x,y,kind — the kind's number, 0小狗 … 5小精灵.
+        lines.append("buddies " + buddies.map { "\(Int($0.root.position.x)),\(Int($0.root.position.y)),\($0.kind.rawValue)" }.joined(separator: ";"))
         let poll = windowPollFacts
         let dock = poll.dockBounds.map { "\(Int($0.minX)),\(Int($0.minY)),\(Int($0.width)),\(Int($0.height))" } ?? "none"
         lines.append("polls \(poll.count) menuBar=\(poll.menuBarVisible) dockOnScreen=\(poll.dockOnScreen) "

@@ -104,8 +104,8 @@ else
     bad "test-forced visit (no parachute log line after the visit command)"
 fi
 
-if run_log | grep -q "no strolling ground buddy available"; then
-    bad "visit reported no candidate buddy (are the ground kinds disabled?)"
+if run_log | grep -q "visit: no buddy able to travel"; then
+    bad "visit reported no buddy able to travel (are the ground kinds switched off?)"
 else
     ok "a migration candidate existed"
 fi

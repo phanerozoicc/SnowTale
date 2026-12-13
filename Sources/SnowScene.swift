@@ -188,7 +188,24 @@ final class SnowScene: SKScene {
     static let dockID = -2
 
     // 圣诞桌面卡通伙伴群（6 位原创角色：小萌狗、小企鹅、小麋鹿、姜饼人、北极熊、圣诞小精灵）
-    enum BuddyKind: Int, CaseIterable { case puppy, penguin, reindeer, gingerbread, polarBear, elf }
+    enum BuddyKind: Int, CaseIterable {
+        case puppy, penguin, reindeer, gingerbread, polarBear, elf
+
+        /// The three that sit on the Dock's pile of snow when their display has a Dock.
+        var lovesDock: Bool { self == .puppy || self == .penguin || self == .elf }
+
+        /// How the panel's chips and the visit hint name it.
+        var title: String {
+            switch self {
+            case .puppy: return "🐶 小狗"
+            case .penguin: return "🐧 企鹅"
+            case .reindeer: return "🦌 麋鹿"
+            case .gingerbread: return "🧁 姜饼人"
+            case .polarBear: return "🐻‍❄️ 北极熊"
+            case .elf: return "🧝 小精灵"
+            }
+        }
+    }
     enum BuddyAction { case stroll, idle, throwBall, buildSnowman }
     final class SnowBuddy {
         let kind: BuddyKind
@@ -288,7 +305,6 @@ final class SnowScene: SKScene {
         addChild(garlandRoot)
         resetGround()
         rebuildGarlands()
-        setupBuddiesIfNeeded()
         rebuildTrees()
         for _ in 0..<Cfg.effectiveTargetFlakes { spawnFlake(y: rnd(0, size.height)) }
         // A fresh window list, so a display that already sits under a fullscreen app is known now.
@@ -1581,7 +1597,9 @@ final class SnowScene: SKScene {
     /// Adopts the Dock frame `f`, given in global top-left coordinates. `dockIsHere` is false on
     /// displays the Dock is not on: they get neither Dock snow nor the estimate for it.
     func applyDockFrame(_ f: CGRect?, error: String, trusted: Bool, hostsDock dockIsHere: Bool) {
+        let dockMoved = hostsDock != dockIsHere
         hostsDock = dockIsHere
+        if dockMoved { coordinator?.dockMovedToAnotherDisplay() }
         guard Cfg.snowOnDock || Cfg.christmasTreesEnabled || Cfg.dockBuddyEnabled else { return }
         let autoHiddenOffscreen = hostsDock && DockTracker.isAutoHideEnabled() && mouseLocation.y > 96
         let effectiveF: CGRect? = (hasFullscreenApp || autoHiddenOffscreen || !hostsDock) ? nil : f

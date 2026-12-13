@@ -62,6 +62,11 @@ import SpriteKit
     private var buddyHeaderLabel: NSTextField?
     private var buddyChips: [BuddyStepperChip] = []
     private var dockDropSwitch: ToggleSwitchView?
+    private var visitPills: [PillButton] = []
+    private var visitNowButton: PillButton?
+    private var visitNowReset: DispatchWorkItem?
+    private var visitBox: NSStackView?
+    private let visitNowTitle = "🪂 来一次串门"
 
     private var plowStylePills: [PresetPill] = []
     private var plowPreviewPill: PillButton?
@@ -972,6 +977,55 @@ import SpriteKit
         dHeader.addArrangedSubview(dHint)
         displaysStack.addArrangedSubview(dHeader)
         dHeader.widthAnchor.constraint(equalTo: displaysStack.widthAnchor, constant: -20).isActive = true
+
+        // 🪂 自动串门：一档一粒胶囊（关 / 少 / 中 / 多），下面是"来一次串门"。
+        // 和显示器各行放在同一张卡片里：只有一台显示器时整张卡片都不显示。
+        let visitBox = NSStackView()
+        visitBox.orientation = .vertical
+        visitBox.alignment = .leading
+        visitBox.spacing = 6.5
+        visitPills.removeAll()
+        let visitRow = NSStackView()
+        visitRow.orientation = .horizontal
+        visitRow.spacing = 4
+        visitRow.alignment = .centerY
+        let visitLbl = makeLabel("🪂 自动串门", size: 9.5, color: PanelTheme.subText)
+        visitLbl.setContentHuggingPriority(.required, for: .horizontal)
+        visitRow.addArrangedSubview(visitLbl)
+        let visitPillsRow = NSStackView()
+        visitPillsRow.orientation = .horizontal
+        visitPillsRow.distribution = .fillEqually
+        visitPillsRow.spacing = 4
+        visitPillsRow.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let visitTooltips = [
+            "伙伴各自留在自己的显示器上",
+            "伙伴偶尔自己走到别的显示器",
+            "伙伴隔一阵就自己去别的显示器转一圈",
+            "伙伴经常在显示器之间串门",
+        ]
+        for (idx, label) in ["关", "少", "中", "多"].enumerated() {
+            let p = PillButton(title: label, size: 9.5, weight: .medium,
+                               bg: NSColor(calibratedWhite: 1, alpha: 0.05),
+                               activeBg: PanelTheme.accentGold.withAlphaComponent(0.45),
+                               radius: 7, height: 19)
+            p.toolTip = visitTooltips[idx]
+            p.onTap = { [weak self] in self?.selectVisitMode(idx) }
+            visitPillsRow.addArrangedSubview(p)
+            visitPills.append(p)
+        }
+        visitRow.addArrangedSubview(visitPillsRow)
+        visitBox.addArrangedSubview(visitRow)
+        visitRow.widthAnchor.constraint(equalTo: visitBox.widthAnchor).isActive = true
+        let visitBtn = PillButton(title: visitNowTitle, size: 9.5, weight: .medium, radius: 7, height: 19)
+        visitBtn.toolTip = "马上让一位伙伴打降落伞去别的显示器"
+        visitBtn.onTap = { [weak self] in self?.visitNow() }
+        visitNowButton = visitBtn
+        visitBox.addArrangedSubview(visitBtn)
+        visitBtn.widthAnchor.constraint(equalTo: visitBox.widthAnchor).isActive = true
+        displaysStack.addArrangedSubview(visitBox)
+        visitBox.widthAnchor.constraint(equalTo: displaysStack.widthAnchor, constant: -20).isActive = true
+        self.visitBox = visitBox
+        refreshVisitUI()
         leftCol.addArrangedSubview(displaysCard)
         displaysCard.widthAnchor.constraint(equalTo: leftCol.widthAnchor).isActive = true
         displayCard = displaysCard
@@ -1647,43 +1701,93 @@ import SpriteKit
     }
 
     func refreshBuddyUI() {
-        let activeTotal = Cfg.dockBuddyEnabled ? Cfg.buddyCounts.reduce(0, +) : 0
-        buddyHeaderLabel?.stringValue = "🐾 圣诞伙伴团（\(activeTotal)位）"
+        buddyHeaderLabel?.stringValue = "🐾 圣诞伙伴团（\(Cfg.buddyCounts.reduce(0, +))位）"
         buddySwitch?.isOn = Cfg.dockBuddyEnabled
         for (idx, chip) in buddyChips.enumerated() where Cfg.buddyCounts.indices.contains(idx) {
-            chip.count = Cfg.dockBuddyEnabled ? Cfg.buddyCounts[idx] : 0
+            chip.count = Cfg.buddyCounts[idx]
         }
     }
 
     func adjustBuddy(_ kind: SnowScene.BuddyKind, delta: Int) {
-        // 伙伴在每台显示器上各自安家、自由串门，所以数量是全局的、加减发生在每一台显示器上。
+        // 伙伴团是整台电脑的一队：这个数是这种伙伴在各块显示器上的总数，落在哪块屏由
+        // SnowCoordinator.adjustCrew 决定。− 送走一位，点中间（步长更大）送走这一种，+ 加一位；
+        // 总开关关着时按 + 会重新打开，整队伙伴一起回来。
         let idx = kind.rawValue
         while Cfg.buddyCounts.count < SnowScene.BuddyKind.allCases.count { Cfg.buddyCounts.append(1) }
         guard Cfg.buddyCounts.indices.contains(idx) else { return }
         if delta > 0 {
-            let total = Cfg.buddyCounts.reduce(0, +)
-            guard Cfg.buddyCounts[idx] < 3, total < 14 else { return }
-            if !Cfg.dockBuddyEnabled { Cfg.dockBuddyEnabled = true }
-            var spawned = false
-            for scene in snow.scenes where scene.applyBuddyDelta(kind: kind, delta: 1) { spawned = true }
-            if spawned { Cfg.buddyCounts[idx] += 1 }
-        } else if delta < 0 {
-            let removals = delta < -1 ? Cfg.buddyCounts[idx] : 1
-            for _ in 0..<removals {
-                guard Cfg.buddyCounts[idx] > 0 else { break }
-                var removed = false
-                for scene in snow.scenes where scene.applyBuddyDelta(kind: kind, delta: -1) { removed = true }
-                if removed { Cfg.buddyCounts[idx] -= 1 } else { break }
+            guard Cfg.buddyCounts[idx] < 3, Cfg.buddyCounts.reduce(0, +) < 14 else { return }
+            Cfg.buddyCounts[idx] += 1
+            if Cfg.dockBuddyEnabled {
+                // 多出来的那一位落在人手最缺的屏上；加不上去就不留这个数。
+                if !snow.adjustCrew(kind: kind, by: 1) { Cfg.buddyCounts[idx] -= 1 }
+            } else {
+                setDockBuddyEnabled(true)
             }
-            if Cfg.buddyCounts.reduce(0, +) == 0 { Cfg.dockBuddyEnabled = false }
+        } else if delta < 0, Cfg.buddyCounts[idx] > 0 {
+            for _ in 0..<(delta < -1 ? Cfg.buddyCounts[idx] : 1) where Cfg.buddyCounts[idx] > 0 {
+                Cfg.buddyCounts[idx] -= 1
+                _ = snow.adjustCrew(kind: kind, by: -1)
+            }
+            if Cfg.buddyCounts.reduce(0, +) == 0 { setDockBuddyEnabled(false) }
         }
+        Persisted.buddyCounts = Cfg.buddyCounts
         refreshBuddyUI()
     }
 
     func toggleDockBuddy() {
-        Cfg.dockBuddyEnabled.toggle()
-        for scene in snow.scenes { scene.setDockBuddyEnabled(Cfg.dockBuddyEnabled) }
+        setDockBuddyEnabled(!Cfg.dockBuddyEnabled)
+    }
+
+    /// 伙伴团总开关。关：各块屏上的伙伴一起退场；开：伙伴团回来（一位不剩时回到默认阵容）。
+    func setDockBuddyEnabled(_ on: Bool) {
+        guard Cfg.dockBuddyEnabled != on else { return }
+        Cfg.dockBuddyEnabled = on
+        if on, Cfg.buddyCounts.reduce(0, +) == 0 {
+            Cfg.buddyCounts = Array(repeating: 1, count: SnowScene.BuddyKind.allCases.count)
+        }
+        snow.settleCrew(reason: "the crew's switch")
+        Persisted.dockBuddyEnabled = on
+        Persisted.buddyCounts = Cfg.buddyCounts
         refreshBuddyUI()
+    }
+
+    // MARK: - 🪂 自动串门
+
+    /// 自动串门的四粒胶囊：0 关掉，1...3 选节奏 少 / 中 / 多（关着时顺便打开）。
+    /// 和音效开关一样记下来，重启后还是这个设置。
+    func selectVisitMode(_ index: Int) {
+        Cfg.buddyVisitingEnabled = index > 0
+        if index > 0 { Cfg.buddyVisitFrequency = min(2, index - 1) }
+        Persisted.buddyVisitingEnabled = Cfg.buddyVisitingEnabled
+        Persisted.buddyVisitFrequency = Cfg.buddyVisitFrequency
+        snow.visitPaceChanged()
+        DebugLog.log("visiting: automatic visiting \(Cfg.buddyVisitingEnabled ? "on, pace \(["少", "中", "多"][Cfg.buddyVisitFrequency])" : "off")")
+        refreshVisitUI()
+    }
+
+    private func refreshVisitUI() {
+        let selected = Cfg.buddyVisitingEnabled ? Cfg.buddyVisitFrequency + 1 : 0
+        for (idx, pill) in visitPills.enumerated() { pill.isSelectedState = idx == selected }
+    }
+
+    /// 🪂 来一次串门：不管自动串门开没开，马上让一位伙伴去别的显示器。按钮上会显示谁去了哪块屏，
+    /// 几秒后复原——降落伞从屏幕顶上飘下来要十几秒。
+    private func visitNow() {
+        let message: String
+        if let visit = snow.sendBuddyVisitingNow() {
+            message = "\(visit.kind.title) 打伞飞往 \(visit.to.display.displayName)"
+        } else if snow.scenes.filter({ !$0.hasFullscreenApp }).count < 2 {
+            message = "别的显示器正被全屏应用占着"
+        } else {
+            message = "这会儿没有能出发的伙伴，稍后再点"
+        }
+        DebugLog.log("visiting: \(message)")
+        visitNowButton?.setTitle(message)
+        visitNowReset?.cancel()
+        let reset = DispatchWorkItem { [weak self] in self?.visitNowButton?.setTitle(self?.visitNowTitle ?? "") }
+        visitNowReset = reset
+        DispatchQueue.main.asyncAfter(deadline: .now() + 7, execute: reset)
     }
 
     private func activateApp() {
@@ -1876,6 +1980,8 @@ import SpriteKit
         displaySwitches.removeAll()
 
         let displays = DisplayInfo.current()
+        // 🪂 自动串门那两行留在卡片底部，各显示器的行插在它们上面。
+        let visitAt = visitBox.flatMap { box in stack.arrangedSubviews.firstIndex { $0 === box } } ?? stack.arrangedSubviews.count
         for display in displays {
             let row = NSStackView()
             row.orientation = .horizontal
@@ -1898,7 +2004,7 @@ import SpriteKit
             row.addArrangedSubview(labels)
             row.addArrangedSubview(spacer)
             row.addArrangedSubview(toggle)
-            stack.addArrangedSubview(row)
+            stack.insertArrangedSubview(row, at: visitAt)
             row.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -20).isActive = true
             displayRowViews.append(row)
             displaySwitches[display.id] = toggle
@@ -2051,6 +2157,16 @@ import SpriteKit
             writeSceneSnapshots(to: directory, label: (directory as NSString).lastPathComponent)
         case .visit:
             DebugLog.log(snow.forceBuddyVisitForTest())
+        case .autoVisit(let on):
+            selectVisitMode(on ? Cfg.buddyVisitFrequency + 1 : 0)
+        case .crew(let changes):
+            // 一次一粒胶囊地加减，和面板上的操作完全一样。
+            for kind in SnowScene.BuddyKind.allCases {
+                guard let count = changes[kind.rawValue] else { continue }
+                let step = count > Cfg.buddyCounts[kind.rawValue] ? 1 : -1
+                for _ in 0..<abs(count - Cfg.buddyCounts[kind.rawValue]) { adjustBuddy(kind, delta: step) }
+            }
+            DebugLog.log("test: crew=\(Cfg.buddyCounts.map(String.init).joined(separator: ",")) switch=\(Cfg.dockBuddyEnabled ? "on" : "off")")
         }
         if settingsShown { refreshSettingsView() }
     }

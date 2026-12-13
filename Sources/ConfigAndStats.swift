@@ -39,7 +39,11 @@ enum Cfg {
     static var autoClear = true              // 地面堆满时是否让铲雪车自动出动
     static var snowballsEnabled = true       // 雪球与雪人交互开关
     static var dockBuddyEnabled = true       // 圣诞伙伴团总开关
-    static var buddyCounts: [Int] = [1, 1, 1, 1, 1, 1] // 每位伙伴数量：0小狗 / 1企鹅 / 2麋鹿 / 3姜饼人 / 4北极熊 / 5小精灵（各自 0...3）
+    // 伙伴团是整台电脑的一队：这里是每种伙伴在各块显示器上的总数（不是每块屏各一份）。
+    // 0小狗 / 1企鹅 / 2麋鹿 / 3姜饼人 / 4北极熊 / 5小精灵（各自 0...3），由 SnowCoordinator 分配到各块屏。
+    static var buddyCounts: [Int] = [1, 1, 1, 1, 1, 1]
+    static var buddyVisitingEnabled = true   // 自动串门：伙伴自己走过相邻屏边、或打降落伞去别的显示器
+    static var buddyVisitFrequency = 1       // 自动串门的节奏：0 少 / 1 中 / 2 多
     static var plowStyle = 0                 // 0 经典黄 / 1 圣诞红 / 2 姜饼糖 / 3 冰晶雪
     static var plowSpeedScale: CGFloat = 1.0 // 铲雪小推车速度倍率（0.5...2.2）
     static var plowLivePreview = true        // 调配模式：点击涂装配色时实时预览推车效果
@@ -262,4 +266,3 @@ private let dynamicCoreDockGetOrientation: CoreDockGetOrientationFn? = {
         return (nil, "程序坞子元素中没有 AXList（角色：\(roles)）", true, false)
     }
 }
-
