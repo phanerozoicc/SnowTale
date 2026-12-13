@@ -94,7 +94,9 @@ jobs:
               tail -n 3 /tmp/snowtale.log
 
               apt-get remove -y -qq snowtale >/dev/null
-              ! command -v snowtale && test ! -e "$EXT" && echo "卸载干净"
+              # 不能查 command -v：shell 在同一个进程里执行过 snowtale 之后会把它记在
+              # 命令哈希表里，文件没了也照样命中。查文件本体。
+              test ! -e /usr/bin/snowtale && test ! -e "$EXT" && echo "卸载干净"
           '
 
       - name: 检查 arm64 包（这台机器装不了，只看内容和架构）
