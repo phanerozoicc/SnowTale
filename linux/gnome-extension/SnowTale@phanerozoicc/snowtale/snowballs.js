@@ -360,6 +360,7 @@ var Snowballs = (function () {
         }
     };
 
+
     /** roll (SnowScene.swift:1069-1093): the ball collects the snow it passes over and grows. */
     System.prototype._roll = function (b, p, newX) {
         if (b.r < MAX_R) {

@@ -142,15 +142,16 @@ var Paint = (function () {
         cr.save();
         cr.newPath();
         cr.translate(x, y);
-        // Undo the caller's y flip: glyphs would come out mirrored. gjs exposes no
-        // getMatrix(); the y direction of the transform is read through userToDeviceDistance.
-        var d = cr.userToDeviceDistance(0, 1);
-        var dy = Array.isArray(d) ? d[1] : d[0];
-        cr.scale(1, dy < 0 ? -1 : 1);
+        // Undo the caller's y flip: glyphs would come out mirrored. gjs exposes neither
+        // getMatrix() nor userToDeviceDistance(), but every group painter in SnowTale draws
+        // in the bottom-up scene coordinates (one y flip), so the mirror is unconditional.
+        cr.scale(1, -1);
         cr.selectFontFace(font || 'sans-serif', 0, 0);
         cr.setFontSize(size);
         var extents = cr.textExtents(str);
-        cr.moveTo(-extents.width / 2 - extents.x_bearing, extents.height / 2);
+        // gjs returns camelCase (xBearing, yBearing) — the cairo headers' snake_case is undefined.
+        var xb = extents.xBearing !== undefined ? extents.xBearing : extents.x_bearing || 0;
+        cr.moveTo(-extents.width / 2 - xb, extents.height / 2);
         source(cr, color, alpha);
         cr.showText(str);
         cr.restore();

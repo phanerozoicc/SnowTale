@@ -163,7 +163,7 @@ var SnowScene = (function () {
      * to `toY`. Only columns that are not hidden behind a window count.
      */
     Scene.prototype.landingSurface = function (x, fromY, toY) {
-        const hit = this._pileUnder(x, fromY, toY);
+        const hit = this._pileUnder(x, fromY, toY, false);
         return hit ? {pile: hit.pile, y: hit.pile.topY} : null;
     };
 
@@ -172,12 +172,17 @@ var SnowScene = (function () {
      * under x (the pile's base line plus its snow height).
      */
     Scene.prototype.snowSurface = function (x, fromY, toY) {
-        const hit = this._pileUnder(x, fromY, toY);
+        const hit = this._pileUnder(x, fromY, toY, true);
         return hit ? {pile: hit.pile, c: hit.c, y: hit.pile.surface(hit.c)} : null;
     };
 
-    /** The frontmost pile with an unoccluded column at x whose base line lies in [toY, fromY]. */
-    Scene.prototype._pileUnder = function (x, fromY, toY) {
+    /**
+     * The frontmost pile with an unoccluded column at x whose catching plane lies in
+     * [toY, fromY]. onSnow false: the base line, where balls rest and buddies stand (the
+     * original macOS semantics — in deep snow things sink in, they never ratchet upwards).
+     * onSnow true: the snow surface of the column, where flakes land and gifts are caught.
+     */
+    Scene.prototype._pileUnder = function (x, fromY, toY, onSnow) {
         let best = null;
         for (let i = 0; i < this.windows.length; i++) {
             const pile = this.windows[i].pile;
@@ -186,13 +191,16 @@ var SnowScene = (function () {
             const c = pile.colAt(x);
             if (c < 0 || pile.occ[c])
                 continue;
-            if (pile.topY <= fromY && pile.topY >= toY && (!best || pile.topY > best.pile.topY))
-                best = {pile, c};
+            const sy = onSnow ? pile.surface(c) : pile.topY;
+            if (sy <= fromY && sy >= toY && (!best || sy > best.y))
+                best = {pile, c, y: sy};
         }
         const gc = this.ground.colAt(x);
-        if (gc >= 0 && !this.ground.occ[gc] && this.ground.topY <= fromY && this.ground.topY >= toY &&
-            (!best || this.ground.topY > best.pile.topY))
-            best = {pile: this.ground, c: gc};
+        if (gc >= 0 && !this.ground.occ[gc]) {
+            const sy = onSnow ? this.ground.surface(gc) : this.ground.topY;
+            if (sy <= fromY && sy >= toY && (!best || sy > best.y))
+                best = {pile: this.ground, c: gc, y: sy};
+        }
         return best;
     };
 

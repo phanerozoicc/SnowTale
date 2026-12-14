@@ -157,18 +157,25 @@ H.test('piles(): window piles front-to-back, then the ground', () => {
     H.eq(piles[0], s.windows[0].pile, 'topmost window first');
 });
 
-H.test('landingSurface: base line crossing, window piles win over the ground', () => {
+H.test('landingSurface: base line for balls and buddies, snow surface for flakes and gifts', () => {
     const s = scene();
     snowyGround(s, 8);
     s.syncWindows([{id: 'w', rect: {minX: 200, minY: 100, maxX: 600, maxY: 300}}]);
-    // falling past the window top edge at x 400
+    // balls/buddies probe the base line, window piles win over the ground
     const hit = s.landingSurface(400, 320, 290);
     H.ok(hit && hit.pile === s.windows[0].pile, 'window pile');
     H.near(hit.y, 300, 0.01, 'at its base line');
-    // beside the window: the ground
     const hit2 = s.landingSurface(700, 320, -1);
     H.ok(hit2 && hit2.pile === s.ground, 'ground');
-    H.near(hit2.y, 0, 0.01);
+    H.near(hit2.y, 0, 0.01, 'at the ground base line, not through deep snow but below it');
+    // flakes/gifts probe the snow surface: 8 deep on the ground catches at 8
+    const sh = s.snowSurface(700, 320, -1);
+    H.ok(sh && sh.pile === s.ground, 'ground snow');
+    H.near(sh.y, 8, 0.01, 'at the snow surface');
+    // a bare window pile's surface IS its base line
+    const sh2 = s.snowSurface(400, 320, 290);
+    H.ok(sh2 && sh2.pile === s.windows[0].pile, 'window pile snow probe');
+    H.near(sh2.y, 300, 0.01);
 });
 
 H.test('scene survives 1000 frames with windows, snow and a seed', () => {

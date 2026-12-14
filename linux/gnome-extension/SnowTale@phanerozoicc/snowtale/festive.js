@@ -867,7 +867,9 @@ var Festive = (function () {
                 g.y += g.vy * dt;
                 g.rot += g.rotVel * dt;
                 if (g.vy < 0) {
-                    const hit = s.landingSurface(g.x, prevY - g.halfH + 1, g.y - g.halfH);
+                    // Caught by the snow surface itself (flakes land there too): in deep snow
+                    // the gift never sinks in and snaps back up.
+                    const hit = s.snowSurface(g.x, prevY - g.halfH + 1, g.y - g.halfH);
                     if (hit) {
                         const pile = hit.pile;
                         const c = pile.colAt(g.x);
@@ -910,6 +912,8 @@ var Festive = (function () {
                 }
                 const c = valid ? rp.colAt(g.x) : -1;
                 if (valid && c >= 0) {
+                    // Once resting it stays put (the macOS original): snow may well pile up
+                    // around it, but it never hops.
                     g.hidden = !!rp.occ[c];
                 } else {
                     g.state = 'fall';
