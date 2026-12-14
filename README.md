@@ -149,6 +149,8 @@ zsh build.sh
 │       ├── occlusion-check.py   # 核对遮挡测试导出的状态
 │       ├── window-fixture.swift # 遮挡 / 全屏测试用的不可见窗口
 │       └── overlay-windows.swift # 列出显示器与覆盖窗口的小探针
+├── docs/
+│   └── HANDOFF.md               # 交接与开发计划：现在在哪、没做完的事、怎么验证
 ├── linux/                       # Linux 版（Ubuntu 22.04）
 │   ├── README.md
 │   ├── scripts/build-deb.sh     # 构建 .deb 安装包
