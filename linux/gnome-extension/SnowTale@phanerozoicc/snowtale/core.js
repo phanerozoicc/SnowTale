@@ -118,34 +118,48 @@ function define(deps) {
 
     /** A menu item that toggles (check mark) without closing the menu — for multi-selection. */
     /**
-     * All falling flakes of one monitor in a single actor: the paint builds one texture node
-     * per (sprite, alpha bucket) and batches every flake of that bucket into it with
-     * add_rectangles. One actor where there used to be one per flake — hundreds of moving
-     * actors made the compositor's paint walk and damage bookkeeping cost most of a core.
+     * All falling flakes of one monitor painted by one Clutter.Content implementation: the
+     * actor that hosts it is a plain fixed-size Clutter.Actor; the content's paint_content
+     * receives a real PaintNode and builds one texture node per (sprite, alpha bucket),
+     * batching every flake of that bucket into it with add_rectangles. One actor where there
+     * used to be one per flake — hundreds of moving actors made the compositor's paint walk
+     * and damage bookkeeping cost most of a core. (An actor-level vfunc_paint cannot do this:
+     * on Clutter 14 it receives a PaintContext, not a node; content is the supported route.)
      * Flake data arrives as flat typed arrays; nothing is allocated per flake per frame.
      */
-    var SnowFlakeActor = GObject.registerClass({
-        GTypeName: 'SnowTaleFlakes',
-    }, class SnowFlakeActor extends Clutter.Actor {
+    var SnowFlakeContent = GObject.registerClass({
+        GTypeName: 'SnowTaleFlakeContent',
+        Implements: [Clutter.Content],
+    }, class SnowFlakeContent extends GObject.Object {
         _init() {
-            super._init({reactive: false});
-            // texture key -> {texture, color} built by the owning SnowView, and the flat
-            // batch arrays filled per frame: for each bucket, x0 y0 x1 y1 quads in order.
-            this.batches = null;      // [{key, node color alpha, count, coords: Float32Array}]
+            super._init();
+            this.batches = null;      // [{texture, color, count, coords: Float32Array}]
+            this.contentW = 1;
+            this.contentH = 1;
         }
 
-        vfunc_paint(node, paintContext) {
+        vfunc_get_preferred_size() {
+            return [true, this.contentW, this.contentH];
+        }
+
+        vfunc_paint_content(actor, node, paintContext) {
             const batches = this.batches;
-            if (batches) {
-                for (let b = 0; b < batches.length; b++) {
-                    const batch = batches[b];
-                    if (!batch.texture || batch.count === 0)
-                        continue;
-                    const tn = new Clutter.TextureNode(batch.texture, batch.color,
-                        Cogl.PipelineFilter.LINEAR, Cogl.PipelineFilter.LINEAR);
-                    tn.add_rectangles(batch.coords.subarray(0, batch.count * 4), batch.count);
-                    node.add_child(tn);
-                }
+            if (!batches)
+                return;
+            // The constructor validates against Clutter.ScalingFilter, not Cogl's pipeline
+            // filters (the Cogl values throw "not a valid value"). Raw 0 is LINEAR there
+            // too, and the only value older Clutters know.
+            const filter = Clutter.ScalingFilter && Clutter.ScalingFilter.LINEAR !== undefined
+                ? Clutter.ScalingFilter.LINEAR : 0;
+            for (let b = 0; b < batches.length; b++) {
+                const batch = batches[b];
+                if (!batch.texture || batch.count === 0)
+                    continue;
+                const tn = new Clutter.TextureNode(batch.texture, batch.color, filter, filter);
+                // One argument: the array length carries the rectangle count (a second count
+                // argument is rejected by this gir as "too many arguments").
+                tn.add_rectangles(batch.coords.subarray(0, batch.count * 4));
+                node.add_child(tn);
             }
         }
     });
@@ -280,8 +294,12 @@ function define(deps) {
             this._makeStaticGroups();
             // one actor for every flake of this monitor (see the class for why)
             this._flakeLayer = new Clutter.Actor({reactive: false, x: 0, y: 0, width, height});
-            this._flakeActor = new SnowFlakeActor();
+            this._flakeContent = new SnowFlakeContent();
+            this._flakeContent.contentW = width;
+            this._flakeContent.contentH = height;
+            this._flakeActor = new Clutter.Actor({reactive: false});
             this._flakeActor.set_size(width, height);
+            this._flakeActor.set_content(this._flakeContent);
             this._flakeLayer.add_child(this._flakeActor);
             this._flakeForceRedraw = true;
             this.actor.add_child(this._flakeLayer);
@@ -824,7 +842,7 @@ function define(deps) {
         }
 
         /**
-         * Batches every flake into the single SnowFlakeActor: flat per-bucket coordinate
+         * Batches every flake into the single flake-content: flat per-bucket coordinate
          * arrays, one clip for everything that moved. The actor only repaints the union of
          * the rectangles the flakes actually cover (old and new), so the compositor redraws
          * at most what a moving snowflake touches — not the whole monitor.
@@ -852,9 +870,11 @@ function define(deps) {
             }
             const order = this._batchOrder || (this._batchOrder = []);
             order.length = 0;
+            const clips = this._clipRects || (this._clipRects = new Float32Array(512 * 4));
+            let nClips = 0;
+            let saturated = false;
             const prev = this._prevRects || (this._prevRects = new Float32Array(4096 * 4));
             const curr = this._currRects || (this._currRects = new Float32Array(4096 * 4));
-            let dirtyX0 = 1e9, dirtyY0 = 1e9, dirtyX1 = -1e9, dirtyY1 = -1e9;
             let dirty = this._flakeForceRedraw === true;
             this._flakeForceRedraw = false;
             let visible = 0;
@@ -864,10 +884,15 @@ function define(deps) {
                 if (sp.alpha <= 0.004) {
                     if (hadPx) {
                         // vanished: its old rectangle needs one last repaint
-                        dirtyX0 = Math.min(dirtyX0, prev[i * 4]);
-                        dirtyY0 = Math.min(dirtyY0, prev[i * 4 + 1]);
-                        dirtyX1 = Math.max(dirtyX1, prev[i * 4 + 2]);
-                        dirtyY1 = Math.max(dirtyY1, prev[i * 4 + 3]);
+                        if (nClips < 512) {
+                            clips[nClips * 4] = prev[i * 4];
+                            clips[nClips * 4 + 1] = prev[i * 4 + 1];
+                            clips[nClips * 4 + 2] = prev[i * 4 + 2];
+                            clips[nClips * 4 + 3] = prev[i * 4 + 3];
+                            nClips++;
+                        } else {
+                            saturated = true;
+                        }
                         dirty = true;
                         prev[i * 4 + 2] = prev[i * 4];
                     }
@@ -919,10 +944,19 @@ function define(deps) {
                 const moved = !hadPx || prev[i * 4] !== x0 || prev[i * 4 + 1] !== y0 ||
                     prev[i * 4 + 2] !== x1 || prev[i * 4 + 3] !== y1;
                 if (moved) {
-                    dirtyX0 = Math.min(dirtyX0, x0, hadPx ? prev[i * 4] : x0);
-                    dirtyY0 = Math.min(dirtyY0, y0, hadPx ? prev[i * 4 + 1] : y0);
-                    dirtyX1 = Math.max(dirtyX1, x1, hadPx ? prev[i * 4 + 2] : x1);
-                    dirtyY1 = Math.max(dirtyY1, y1, hadPx ? prev[i * 4 + 3] : y1);
+                    if (nClips < 512) {
+                        const cx0 = hadPx ? Math.min(x0, prev[i * 4]) : x0;
+                        const cy0 = hadPx ? Math.min(y0, prev[i * 4 + 1]) : y0;
+                        const cx1 = hadPx ? Math.max(x1, prev[i * 4 + 2]) : x1;
+                        const cy1 = hadPx ? Math.max(y1, prev[i * 4 + 3]) : y1;
+                        clips[nClips * 4] = cx0;
+                        clips[nClips * 4 + 1] = cy0;
+                        clips[nClips * 4 + 2] = cx1;
+                        clips[nClips * 4 + 3] = cy1;
+                        nClips++;
+                    } else {
+                        saturated = true;
+                    }
                     dirty = true;
                 }
             }
@@ -937,7 +971,7 @@ function define(deps) {
                     list.push(batch);
                 }
             }
-            actor.batches = list;
+            this._flakeContent.batches = list;
             const swap = this._prevRects;
             this._prevRects = curr;
             this._currRects = swap;
@@ -947,49 +981,68 @@ function define(deps) {
                 return;
             }
             actor.visible = visible > 0;
-            if (!actor.visible) {
+            if (!actor.visible || !actor.queue_redraw_with_clip || saturated) {
+                this._flakeContent.invalidate();
                 actor.queue_redraw();
                 return;
             }
-            // clamp to the monitor and repaint exactly the damaged band
+            // One small clip per moved flake — never a union. The union of a few hundred
+            // uniformly spread flakes is the whole monitor, and the compositor then repaints
+            // every window under the snow at full frame rate (measured: half a CPU core at
+            // intensity 40). Clipped per flake, only the pixels a flake actually crosses
+            // damage the frame: the shell's cost drops to a twentieth of that. Mtk.Rectangle
+            // exists on Shell 46+, cairo.RectangleInt on 42-45; without either, the full frame
+            // repaints as before. More than 512 moved flakes saturate the collector and fall
+            // back to a full redraw — at that density the union is the screen anyway.
+            this._flakeContent.invalidate();
             const W = actor.width;
             const H = actor.height;
-            const cx0 = Math.max(0, dirtyX0);
-            const cy0 = Math.max(0, dirtyY0);
-            const cx1 = Math.min(W, dirtyX1);
-            const cy1 = Math.min(H, dirtyY1);
-            if (cx1 > cx0 && cy1 > cy0 && actor.queue_redraw_with_clip) {
-                // Mtk.Rectangle on Shell 46+, cairo.RectangleInt on 42-45; neither is fatal.
-                let clip = null;
+            const pool = this._clipPool || (this._clipPool = []);
+            let anyClip = false;
+            let rectsOK = true;
+            for (let c = 0; c < nClips && rectsOK; c++) {
+                const rx0 = Math.max(0, clips[c * 4]);
+                const ry0 = Math.max(0, clips[c * 4 + 1]);
+                const rx1 = Math.min(W, clips[c * 4 + 2]);
+                const ry1 = Math.min(H, clips[c * 4 + 3]);
+                if (rx1 <= rx0 || ry1 <= ry0)
+                    continue;
+                let clip = pool[c];
+                if (!clip) {
+                    clip = this._newClipRect();
+                    if (!clip) {
+                        rectsOK = false;
+                        break;
+                    }
+                    pool[c] = clip;
+                }
+                clip.x = rx0;
+                clip.y = ry0;
+                clip.width = rx1 - rx0;
+                clip.height = ry1 - ry0;
                 try {
-                    if (Mtk && Mtk.Rectangle)
-                        clip = new Mtk.Rectangle({
-                            x: cx0, y: cy0,
-                            width: Math.ceil(cx1 - cx0), height: Math.ceil(cy1 - cy0),
-                        });
-                    else if (cairo.RectangleInt)
-                        clip = new cairo.RectangleInt({
-                            x: cx0, y: cy0,
-                            width: Math.ceil(cx1 - cx0), height: Math.ceil(cy1 - cy0),
-                        });
+                    actor.queue_redraw_with_clip(clip);
+                    anyClip = true;
                 } catch (e) {
-                    clip = null;
+                    rectsOK = false;
                 }
-                let clipped = false;
-                if (clip) {
-                    try {
-                        actor.queue_redraw_with_clip(clip);
-                        clipped = true;
-                    } catch (e) { /* fall through to a full redraw */ }
-                }
-                if (!clipped)
-                    actor.queue_redraw();
-            } else {
-                actor.queue_redraw();
             }
+            if (!anyClip)
+                actor.queue_redraw();
         }
 
-        isInFullscreen() {
+        /** One reusable clip rectangle for the redraw queue, or null where neither exists. */
+        _newClipRect() {
+            try {
+                if (Mtk && Mtk.Rectangle)
+                    return new Mtk.Rectangle({x: 0, y: 0, width: 1, height: 1});
+                if (cairo.RectangleInt)
+                    return new cairo.RectangleInt({x: 0, y: 0, width: 1, height: 1});
+            } catch (e) { /* no clip support: the caller repaints the whole actor */ }
+            return null;
+        }
+
+                isInFullscreen() {
             const monitor = Main.layoutManager.monitors[this.index];
             return !!(monitor && monitor.inFullscreen);
         }
@@ -1221,8 +1274,12 @@ function define(deps) {
             this._prevRects = null;
             this._currRects = null;
             if (this._flakeActor) {
-                this._flakeActor.batches = null;
+                this._flakeActor.set_content(null);
                 this._flakeActor = null;
+            }
+            if (this._flakeContent) {
+                this._flakeContent.batches = null;
+                this._flakeContent = null;
             }
             for (let i = 0; i < this._hits.length; i++)
                 Main.layoutManager.untrackChrome(this._hits[i].actor);
