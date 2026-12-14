@@ -163,6 +163,9 @@ msgstr "小精灵"
 msgid "Statistics"
 msgstr "统计"
 
+msgid "Counters"
+msgstr "计数"
+
 #. ----- general -----
 msgid "SnowTale"
 msgstr "SnowTale"

@@ -65,10 +65,12 @@ overlays() { xwininfo -root -tree | awk '/"SnowTale"/ {print $1}'; }
 # info <window>：窗口的 "W H X Y"，然后是边界形状的宽和高（没有形状时为 0 0）。每一帧都把
 # 边界形状设成雪花所在的矩形，ARGB 模式也一样，所以形状能说明窗口上有没有雪花。
 info() {
+    # 行首的空格会让 awk 的字段分隔符把它们吃掉、字段号错位，所以先把行首空格剥掉。
     xwininfo -id "$1" -shape | awk -F': *' '
-        /^  Width:/ {w=$2} /^  Height:/ {h=$2}
+        {sub(/^ +/, "")}
+        /^Width:/ {w=$2} /^Height:/ {h=$2}
         /Absolute upper-left X/ {x=$2} /Absolute upper-left Y/ {y=$2}
-        /Window shape extents:/ {split($4, e, /[x+]/); sw=e[1]; sh=e[2]}
+        /Window shape extents:/ {split($2, e, /[x+]/); sw=e[1]; sh=e[2]}
         END {printf "%d %d %d %d %d %d", w, h, x, y, sw, sh}'
 }
 
@@ -115,7 +117,7 @@ stop() {
 }
 
 # stat <正则，一个捕获组>：最后一条统计里的一项。
-stat() { grep '统计' "$LOG" | tail -n 1 | sed -nE "s/.*$1.*/\\1/p"; }
+stat() { grep '统计' "$LOG" | tail -n 1 | sed -nE "s|.*$1.*|\\1|p"; }
 
 # check_selection <label> <expected geometries…>：选中的显示器各有一个窗口，其余没有。
 check_selection() {
@@ -191,7 +193,7 @@ printf '{"displays": ["all"]}\n' >"$CONFIG"
 start || { fail "启动失败：$(tail -n 3 "$LOG" | tr '\n' ' ')"; finish; }
 sleep 2
 check_selection "全部显示器" "${GEOS[@]}"
-RATE="$(stat '([0-9.]+) 帧/秒')"
+RATE="$(stat '统计：([0-9.]+) 帧/秒')"
 if [ -n "$RATE" ] && awk -v r="$RATE" 'BEGIN {exit !(r > 10)}'; then
     pass "每秒 $RATE 帧（上限 $FPS），X 错误 $(stat 'X 错误 ([0-9]+)') 个"
 else

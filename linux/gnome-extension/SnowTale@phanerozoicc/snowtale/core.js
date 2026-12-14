@@ -81,7 +81,7 @@ function define(deps) {
             if (Array.isArray(def) && def.length === 0)
                 return settings.get_strv(key);
             if (Array.isArray(def))
-                return settings.get_intv(key);
+                return settings.get_value(key).deep_unpack().map(Number);
             return settings.get_string(key);
         });
     }
@@ -939,8 +939,10 @@ function define(deps) {
         liveScenes() {
             const out = [];
             this._eachView(view => {
-                if (view.actor && view.actor.visible && !view.scene.fullscreen && !view.scene.paused)
+                if (view.actor && view.actor.visible && !view.scene.fullscreen && !view.scene.paused) {
+                    view.scene.monitorIndex = view.index;
                     out.push(view.scene);
+                }
             });
             return out;
         }
@@ -1129,7 +1131,7 @@ function define(deps) {
         _eachLive(callback) {
             const scenes = this.liveScenes();
             for (let i = 0; i < scenes.length; i++)
-                callback(scenes[i]);
+                callback(scenes[i], scenes[i].monitorIndex);
         }
 
         /** 🦌 放飞 / 🎅 圣诞老人驾临: on every monitor at once (TimedEventScheduler.fly). */
@@ -1177,6 +1179,13 @@ function define(deps) {
                 // 🚜 立即铲雪: every monitor that is not being cleared right now.
                 this._eachLive(scene => {
                     if (!scene.festive.isCleaning())
+                        scene.festive.sweep(true);
+                });
+                break;
+            case 'plow-preview':
+                // 预览涂装: one sweep across the primary monitor, enough to show the livery.
+                this._eachLive((scene, index) => {
+                    if (index === Main.layoutManager.primaryIndex && !scene.festive.isCleaning())
                         scene.festive.sweep(true);
                 });
                 break;

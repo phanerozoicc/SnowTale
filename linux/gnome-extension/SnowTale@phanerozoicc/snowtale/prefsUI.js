@@ -744,7 +744,7 @@ function buildVisitRows(group, state, settingsObj) {
 // ----- statistics ------------------------------------------------------------------------------
 
 function buildStatsRow(group, state, settingsObj) {
-    const row = new Adw.ActionRow({ title: _('Statistics') });
+    const row = new Adw.ActionRow({ title: _('Counters') });
     const label = new Gtk.Label({ valign: Gtk.Align.CENTER });
     label.add_css_class('dim-label');
     row.add_suffix(label);
@@ -835,7 +835,7 @@ function fill(window, deps) {
     // ----- 🐾 圣诞伙伴团 (spec P3-P5) -------------------------------------------------------
     const buddies = new Adw.PreferencesGroup({ title: _('🐾 Christmas buddies') });
     page.add(buddies);
-    const crewSwitch = addSwitch(buddies, settingsObj, 'buddies-enabled', _('🐾 Christmas buddy crew'),
+    addSwitch(buddies, settingsObj, 'buddies-enabled', _('🐾 Christmas buddy crew'),
         _('The crew is dealt over the monitors; the chips below count each kind.'));
     addBuddyRows(buddies, state, settingsObj);
     buildVisitRows(buddies, state, settingsObj);

@@ -1,0 +1,540 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) YEAR SnowTale contributors
+# This file is distributed under the same license as the snowtale-gnome package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: snowtale-gnome 1.0\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-14 05:55+0000\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/core.js:103
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/core.js:1196
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:224
+msgid "Display"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/core.js:107
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:230
+msgid "(primary)"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/core.js:495
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:785
+msgid "Snowing"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/core.js:502
+msgid "Sound effects"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/core.js:508
+msgid "Send a buddy to another display"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/core.js:512
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:965
+msgid "Monitors"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/core.js:516
+msgid "Preferences…"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/core.js:517
+msgid "SnowTale · falling snow, snowballs and Christmas buddies"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/core.js:553
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:250
+msgid "All monitors"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/core.js:1199
+msgid "Another display is taken by a fullscreen app"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/core.js:1200
+msgid "No buddy can leave right now, try again in a moment"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:42
+msgid "Puppy"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:42
+msgid "Penguin"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:42
+msgid "Reindeer"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:42
+msgid "Gingerbread man"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:42
+msgid "Polar bear"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:42
+msgid "Elf"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:483
+msgid "🎵 Music box"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:510
+msgid "missing file"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:529
+msgid "Playback"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:556
+msgid "State"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:556
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:660
+msgid "stopped"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:562
+msgid "Volume"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:575
+msgid "Custom playlist"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:576
+msgid "Import mp3 / flac / ogg / opus / wav / m4a — converted to opus"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:578
+msgid "+ Local songs"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:588
+msgid "Choose local Christmas songs"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:590
+msgid "Import"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:591
+msgid "Cancel"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:595
+msgid "Audio files"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:629
+msgid "Imported N songs"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:630
+msgid "N songs could not be converted (is ffmpeg installed?)"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:634
+msgid "Converting"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:659
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:664
+msgid "playing"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:660
+msgid "unavailable — no playable track"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:684
+msgid "Off"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:685
+msgid "Rare"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:686
+msgid "Sometimes"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:687
+msgid "Often"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:689
+msgid "🪂 Automatic visiting"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:708
+msgid "Pay a visit now"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:709
+msgid "One buddy parachutes over to another display"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:711
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:716
+msgid "🪂 Pay one visit"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:747
+msgid "Counters"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:777
+msgid "SnowTale"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:783
+msgid "General"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:786
+msgid "Pause the snow here or with the snowflake menu in the top bar."
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:787
+msgid "Show the snowflake in the top bar"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:788
+msgid "Keep the top bar clean; every setting stays reachable in this window."
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:791
+msgid "Weather"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:795
+msgid "Snowfall"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:802
+msgid "Flake size"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:809
+msgid "Wind"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:818
+msgid "Drift depth"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:825
+msgid "Snow accumulation and snowballs"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:827
+msgid "🏠 Snow on windows"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:828
+msgid "Piles and garlands grow on the top edge of windows."
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:829
+msgid "⛄ Snowballs and snowmen"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:830
+msgid ""
+"Roll the pointer through the snow to roll a ball; stack three for a snowman."
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:831
+msgid "Shake the snow off"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:831
+msgid "💨 Shake off"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:832
+msgid "Snow burst"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:832
+msgid "🌨️ Burst"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:833
+msgid "Build a snowman"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:833
+msgid "⛄ Build one"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:836
+msgid "🐾 Christmas buddies"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:838
+msgid "🐾 Christmas buddy crew"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:839
+msgid "The crew is dealt over the monitors; the chips below count each kind."
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:844
+msgid "Festive"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:846
+msgid "✨ Garlands"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:847
+msgid "Christmas lights along the top of the screen and the windows."
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:848
+msgid "Palette"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:849
+msgid "Classic"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:850
+msgid "Warm"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:851
+msgid "Ice"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:852
+msgid "Candy"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:862
+msgid "Twinkle"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:869
+msgid "🎄 Christmas trees"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:870
+msgid "Placement"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:871
+msgid "Corners"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:872
+msgid "Bottom"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:873
+msgid "Both"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:881
+msgid "Extra trees"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:881
+msgid "+ Add a tree"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:882
+msgid "Remove the trees"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:882
+msgid "Clear"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:884
+msgid "🔔 Bells"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:885
+msgid ""
+"Reindeer bells on the deer-only flights; needs the sound effects switch too."
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:886
+msgid "Santa joins the timed flights"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:887
+msgid "Flight interval"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:888
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:924
+msgid "1 min"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:889
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:926
+msgid "5 min"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:890
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:927
+msgid "10 min"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:891
+msgid "30 min"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:895
+msgid "Release the reindeer"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:895
+msgid "🦌 Fly"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:896
+msgid "Santa arrives"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:896
+msgid "🎅 Summon Santa"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:899
+msgid "🚜 Snowplows"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:901
+msgid "🚜 Automatic sweeping"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:902
+msgid "A plow leaves on its own when the snow is deep or the interval passes."
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:903
+msgid "Livery"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:904
+msgid "Classic yellow"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:905
+msgid "Christmas red"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:906
+msgid "Gingerbread"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:907
+msgid "Ice crystal"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:911
+msgid "Live preview"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:912
+msgid "Style and speed changes act on running plows at once."
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:913
+msgid "Preview the livery"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:913
+msgid "👀 Preview"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:916
+msgid "Plow speed"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:923
+msgid "Sweep interval"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:925
+msgid "3 min"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:931
+msgid "Sweep now"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:931
+msgid "🚜 Sweep"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:937
+msgid "System"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:939
+msgid "🎬 Snow over fullscreen"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:940
+msgid "Turn it off while watching videos — saves power."
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:941
+msgid "🍃 Battery saver"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:942
+msgid "Half the frame rate, fewer flakes, no meteors."
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:943
+msgid "🔔 Sound effects"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:944
+msgid "The Santa chime and the reindeer bells."
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:947
+msgid "Frame rate"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:948
+msgid "Lower it on slow computers or to save power."
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:954
+msgid "Sway"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:960
+msgid "Statistics"
+msgstr ""
+
+#: /work/gnome-extension/SnowTale@phanerozoicc/snowtale/prefsUI.js:973
+msgid "Reset to defaults"
+msgstr ""
