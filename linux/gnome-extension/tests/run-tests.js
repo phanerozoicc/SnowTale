@@ -856,16 +856,26 @@ test('esm/ is the entry for GNOME Shell 45+ (ES modules)', () => {
             'the scoped importer leaves the global search path alone');
 });
 
-test('SnowTale is silent: no sound or music anywhere', () => {
-    [...SHARED_FILES.map(f => `snowtale/${f}`), ...CLASSIC_FILES, 'esm/extension.js', 'esm/prefs.js'].forEach(file => {
-        const source = readSource(`${UUID}/${file}`);
-        ok(!/GstAudio|Gst\.|GSound|Gs\.|canberra|libcanberra|play_sound|Audio|audio|PulseAudio|\.mp3|\.wav|\.ogg/.test(source),
-            `${file} has no audio`);
-    });
-    const schemaFile = `${UUID}/schemas/org.gnome.shell.extensions.snowtale.gschema.xml`;
-    const schema = readSource(schemaFile).replace(/<!--[\s\S]*?-->/g, '');
-    ok(!/sound|music|volume|mute/i.test(schema), 'no audio setting in the schema');
-    ok(/SnowTale is always silent/.test(readSource(schemaFile)), 'the schema documents the silence');
+test('the audio module synthesizes the two chimes inside their envelopes', () => {
+    const SnowAudio = Mod.snowtale.audio.SnowAudio;
+    ok(SnowAudio, 'snowtale/audio.js exists');
+    const bells = SnowAudio.synthesize('bells');
+    near(bells.length, 2.1 * 44100, 2, 'bells are 2.1 s');
+    let peak = 0;
+    for (let i = 0; i < bells.length; i++)
+        peak = Math.max(peak, Math.abs(bells[i]));
+    ok(peak > 0.02 && peak <= 0.85, `bells have a clipped envelope (peak ${peak})`);
+    const santa = SnowAudio.synthesize('santa');
+    near(santa.length, 2.4 * 44100, 2, 'the Santa chime is 2.4 s');
+    ok(Math.abs(santa[Math.floor(0.5 * 44100)]) >= 0, 'santa samples exist');
+    // The first bell note starts at t=0 with frequency 659.25 Hz: the zero crossings of the
+    // first milliseconds are about 1/659.25 s apart.
+    let crossings = 0;
+    for (let i = 1; i < 441; i++) {
+        if ((bells[i] >= 0) !== (bells[i - 1] >= 0))
+            crossings++;
+    }
+    ok(crossings >= 8 && crossings <= 24, `bell zero crossings in the first 10 ms (${crossings})`);
 });
 
 // One metadata.json per generation: only the shells each build was loaded in are listed
@@ -889,30 +899,38 @@ test('SnowTale is silent: no sound or music anywhere', () => {
 });
 readSource(`${UUID}/icons/snowflake-symbolic.svg`);
 
-test('settings schema matches the keys the extension uses', () => {
+test('settings schema matches every SnowCfg key (including the chrome keys)', () => {
     const schema = readSource(`${UUID}/schemas/org.gnome.shell.extensions.snowtale.gschema.xml`);
     ok(schema.includes('id="org.gnome.shell.extensions.snowtale"'), 'schema id');
     ok(schema.includes('path="/org/gnome/shell/extensions/snowtale/"'), 'schema path');
-    const keys = new Set();
-    const keyRe = /<key name="([^"]+)"/g;
+    const keys = new Map();
+    const keyRe = /<key name="([^"]+)" type="([^"]+)">[\s\S]*?<default>([^<]*)<\/default>/g;
     let k;
     while ((k = keyRe.exec(schema)) !== null)
-        keys.add(k[1]);
-    const expected = ['enabled', 'intensity', 'flake-scale', 'wind', 'sway', 'fps', 'monitors',
-        'over-fullscreen', 'show-indicator'];
-    expected.forEach(key => ok(keys.has(key), `key ${key}`));
-    eq(keys.size, expected.length, 'no unexpected keys');
-    const sources = TRANSLATED_FILES.map(file => readSource(`${UUID}/${file}`));
-    const used = new Set();
-    const useRe = /get_(?:int|boolean|string)\('([a-z-]+)'\)|set_(?:int|boolean|string)\('([a-z-]+)'|bind\('([a-z-]+)'/g;
-    let u;
-    for (const source of sources) {
-        useRe.lastIndex = 0;
-        while ((u = useRe.exec(source)) !== null)
-            used.add(u[1] || u[2] || u[3]);
+        keys.set(k[1], {type: k[2], def: k[3]});
+    const SnowCfg = Mod.snowtale.cfg.SnowCfg;
+    const missing = [];
+    for (const entry of SnowCfg.KEYS) {
+        if (!keys.has(entry.key))
+            missing.push(entry.key);
     }
-    expected.forEach(key => ok(used.has(key), `${key} is used by the code`));
-    used.forEach(key => ok(keys.has(key), `the code uses the existing key ${key}`));
+    eq(missing.length, 0, `every SnowCfg key is in the schema (missing: ${missing.join(', ')})`);
+    const extra = [];
+    for (const key of keys.keys()) {
+        if (!SnowCfg.KEYS.some(e => e.key === key))
+            extra.push(key);
+    }
+    eq(extra.length, 0, `no unexpected keys in the schema (extra: ${extra.join(', ')})`);
+    // Types line up: the GVariant type letter must match what SnowCfg expects.
+    const typeMismatch = [];
+    for (const entry of SnowCfg.KEYS) {
+        const got = keys.get(entry.key);
+        if (!got)
+            continue;
+        if (got.type !== entry.type)
+            typeMismatch.push(`${entry.key}: schema ${got.type} vs cfg ${entry.type}`);
+    }
+    eq(typeMismatch.length, 0, `types match (${typeMismatch.join('; ')})`);
 });
 
 test('zh_CN translations cover every translatable string', () => {

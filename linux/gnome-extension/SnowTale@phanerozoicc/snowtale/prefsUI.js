@@ -35,15 +35,12 @@ const RESETTABLE_KEYS = ['enabled', 'intensity', 'flake-scale', 'wind', 'sway', 
     'monitors', 'over-fullscreen', 'show-indicator'];
 
 // The six buddy kinds in their fixed order (spec-panel-audio.md §1.3): puppy, penguin,
-// reindeer, gingerbread, polar bear, elf.
-const BUDDY_KIND_LABELS = [
-    ['🐶 ', 'Puppy'],
-    ['🐧 ', 'Penguin'],
-    ['🦌 ', 'Reindeer'],
-    ['🧁 ', 'Gingerbread man'],
-    ['🐻‍❄️ ', 'Polar bear'],
-    ['🧝 ', 'Elf'],
-];
+// reindeer, gingerbread, polar bear, elf. The names are translated where the rows are built
+// (xgettext needs the literal inside the _() call).
+const BUDDY_KIND_EMOJI = ['🐶 ', '🐧 ', '🦌 ', '🧁 ', '🐻‍❄️ ', '🧝 '];
+function buddyKindNames() {
+    return [_('Puppy'), _('Penguin'), _('Reindeer'), _('Gingerbread man'), _('Polar bear'), _('Elf')];
+}
 const BUDDY_MAX_EACH = 3;
 
 // ----- the command channel --------------------------------------------------------------
@@ -329,9 +326,9 @@ function writeCounts(settingsObj, counts) {
  */
 function addBuddyRows(group, state, settingsObj) {
     const rows = [];
+    const names = buddyKindNames();
     for (let kind = 0; kind < 6; kind++) {
-        const [emoji, name] = BUDDY_KIND_LABELS[kind];
-        const row = new Adw.ActionRow({ title: `${emoji}${_(name)}` });
+        const row = new Adw.ActionRow({ title: `${BUDDY_KIND_EMOJI[kind]}${names[kind]}` });
         const box = new Gtk.Box({ spacing: 6, valign: Gtk.Align.CENTER });
 
         const minus = new Gtk.Button({ label: '−', width_request: 30 });

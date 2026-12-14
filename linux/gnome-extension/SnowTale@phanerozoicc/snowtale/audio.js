@@ -25,11 +25,11 @@ var SnowAudio = (function () {
     // The built-in tracks in their panel order (Audio.swift:168-174; on Linux the mp3s are
     // Opus transcodes in <extension>/music/, converted from assets/music/*.mp3).
     const BUILT_INS = [
-        ['We Wish You.opus', 'We Wish You a Merry Christmas'],
-        ['Jingle Bells.opus', 'Jingle Bells · 铃儿响叮当'],
-        ['Deck the Halls B.opus', 'Deck the Halls · 装饰大厅'],
-        ['Silent Night.opus', 'Silent Night · 平安夜'],
-        ['Dance Of The Sugar Plum Fairies.opus', '糖梅仙子舞曲'],
+        ['We_Wish_You.opus', 'We Wish You a Merry Christmas'],
+        ['Jingle_Bells.opus', 'Jingle Bells · 铃儿响叮当'],
+        ['Deck_the_Halls_B.opus', 'Deck the Halls · 装饰大厅'],
+        ['Silent_Night.opus', 'Silent Night · 平安夜'],
+        ['Dance_Of_The_Sugar_Plum_Fairies.opus', '糖梅仙子舞曲'],
     ];
     const SUBTITLE_BUILTIN = 'Kevin MacLeod · CC-BY 4.0';
     const SUBTITLE_LOCAL = '本地音乐';
