@@ -4,19 +4,37 @@
 
 ## 现在在哪
 
-- `main` 在 `079e0ae`，CI 全绿（macOS、Linux 两个工作流）。v1.7.0 发布于 2026-12-13，标签指向 `c3e5313`。
-- **v1.7.0 有一个影响多屏用户的问题**：没有 Dock 的那块显示器上，只要开着一个最大化的窗口，就会被当成“全屏应用”——伙伴站着不动，地面的积雪消失。已经修好，还没发版。
-- 之后又加了“伙伴团全机一队”和“自动串门”设置，见下表。
-- 这些都只动了 macOS 的代码；Linux 版没有变化，也没有桌面伙伴。
+- `main` 在 `ef0645d` 之后（Linux 真机验证修复已提交）。v1.7.0 发布于 2026-12-13；v1.7.1 **未发**，macOS 侧的修复（多屏全屏判定、伙伴团、串门）都在等它。
+- **Linux 版经历了一次大改和一次真机事故，目前的状态**：
+  - GNOME 扩展**功能已全**（伙伴团、串门、雪人、礼物、窗口积雪、macOS 风格菜单、偏好设置），192 项单元测试通过；
+  - 但在**真机（Xorg + NVIDIA 专有驱动）上不可用**：原版渲染（单块全屏 cairo 画布）让 gnome-shell 占掉一个核的 95%；重写成“场景小 actor + 雪花 Clutter.Content 批量绘制 + 逐雪花裁剪损伤”后 CPU 降了，却出现**屏幕闪烁**和**一次 native 段错误**（`add_rectangles` 栈帧，嵌套 shell 里无法复现）。结论：Xorg+NVIDIA 下，shell 合成器路径对全屏透明动画叠加层没有优化空间。
+  - **决策（用户拍板）：Xorg 走 X11 独立程序路线**。X11 程序架构本来就对（XShape 精确覆盖雪的范围、SHM 只推脏矩形，合成成本与雪的面积成正比）；把已移植完成的 Go 场景库（`linux/x11/internal/scene/`，测试全绿、**尚未接线**）接进去。GNOME 扩展留给 Wayland 会话，Xorg 用户文档要写明用 X11 程序。
+  - 用户机器上扩展现在处于禁用状态。
 
-| 提交 | 内容 |
-| --- | --- |
-| `c86c38e` | 修复：没有 Dock 的显示器上，最大化窗口不再被当成全屏应用；全屏的显示器不再接收串门 |
-| `7ce1bb1` | 伙伴团全机一队（面板里的数字是整机总数，按显示器大小分到各屏）；「🪂 自动串门」关 / 少 / 中 / 多 和「🪂 来一次串门」；伙伴数量、总开关、串门档位重启后保留 |
-| `bee89ff` | 伙伴团等测到 Dock 在哪块屏之后再安置，启动时不再先落错屏再挪动 |
-| `079e0ae` | 降落伞从伙伴多的屏飞往伙伴少的屏，不再把某块屏飞空 |
+### 真机验证确认过的（GNOME 扩展，崩溃发生前）
 
-在 Mac 上验证过（`079e0ae` 的代码，两块上下排列的显示器）：冒烟 30、全屏 16、伙伴团 23、串门 9、遮挡 80 项，全部通过。串门测试里“从侧边走到另一块屏”一项因屏幕排列跳过。
+- 雪花、伙伴、雪人、圣诞树、花环在两屏（上下排列 1920x1080 + 1920x1200）都正常渲染；降落伞串门可见；
+- 修复有效：礼物落在积雪表面后不再跳起；雪人沉进雪的深度符合 macOS 原样；
+- 之前怀疑的“雪人悬空”有一半是设计行为——雪人/礼物会停在**窗口顶部的积雪**上，窗口关闭后才落地；另一半（礼物在深雪上被弹起）是真 bug，已修（`a803541`）。
+
+### 真机事故的教训（别再犯）
+
+1. 先确认 GPU 合成是否真的在工作（`glxinfo`、shell 进程 maps 里的 NVIDIA/llvmpipe），再谈优化。
+2. `Clutter.TextureNode` 的 filter 参数是 `Clutter.ScalingFilter` 不是 `Cogl.PipelineFilter`，传后者抛 “not a valid value”。
+3. Clutter 14 里 actor 的 `vfunc_paint` 收到的是 `PaintContext` 不是 PaintNode；往节点树里加东西必须实现 `Clutter.Content` 的 `vfunc_paint_content`。
+4. `killall gnome-shell` 次数多了触发 gnome-session 崩溃保护，**直接结束用户会话**（窗口全没）。嵌套 shell（`gnome-shell --headless`）只够验证 API 形状，验证不了真实渲染。
+
+### X11 路线的关键实测（2026-12-14 傍晚，NVIDIA+Xorg 真机）
+
+- **XShape 逐帧更新是全部成本的元凶，不是像素传输、不是合成**。雪花版 app（60fps、normal、单屏）ARGB + 逐帧 ShapeRectangles（约 1000 矩形/帧）：Xorg 38.7% + shell 16.5% + app 6.8% ≈ 62%；**同一场景只是不更新 bounding shape：Xorg 3.3%、shell 5.3%（都回到空闲基线）**。
+- 推论：mutter 对全屏 ARGB 窗口的损伤合成在这台机器上是便宜的；X server 侧 SHAPE 区域校验算术才是 CPU 黑洞。**接线时的铁律：ARGB 模式永不逐帧更新 bounding shape（1000+ 矩形/帧的规模）**。
+- input shape 放宽：实测每帧（60fps）更新 32 个矩形，Xorg 额外开销 ≈0。成本按 矩形数×频率 线性缩放。合并后的命中矩形（≤64）可以按帧率更新；拖拽期间仍建议 XGrabPointer（为的是指针拖出窗口后事件不断，不是成本）。
+- shape 模式（无合成器兜底）没有别的选择，维持原状，但那是罕见路径。
+- 真机成本必须用真机量：Xvfb 没有合成器，测不出这条。
+- **接线期注意**（离线渲染验证发现）：`scene.Scene` 只是纯世界模型——flake 视口/目标（`Flakes.Resize`+`SimConfig`）、伙伴阵容 spawn、跨屏串门仲裁、输入命中更新，**全部是宿主 app 的责任**（和 JS 侧 core.js 的分工一致）。`scene.Draw` 用 y-up 场景坐标，宿主必须先 `Translate(0,h); Scale(1,-1)`；**falling flakes 不在 Draw 里**，要单独从 `scene.Flakes` 的数组画。2026-12-14 离线渲染验证：雪人/驯鹿/精灵/企鹅/圣诞树/花环/地面积雪/月亮全部正确，与 macOS 一致。
+5. `org.gnome.Shell.Eval` 在 Ubuntu 会话里被加固禁用（返回 `(false, '')`）；排查“扩展没跑”先查 `disable-user-extensions`（崩溃保护会置 true）。
+6. 这台机器两屏上下叠放（HDMI 1920x1080 在上 y∈[0,1080)，eDP 1920x1200 在下 y∈[1080,2280)，全局坐标 y 向下）。
+7. 测 gnome-shell CPU：`/proc/<pid>/stat` 的 utime+stime（jiffies），每秒增量 ÷ 100 即单核占比；**扩展没跑起来时读数毫无价值**——先确认扩展真的在跑再信数字。
 
 ## 没做完的事
 
@@ -46,7 +64,8 @@ macOS 安装包由 GitHub 的 macOS 机器编译，本机只需要 git 和登录
 
 - **横排双屏没在真机上试过。**“从侧边走到另一块屏”只在两台显示器左右相邻时发生。手头这台 Mac 的两块屏上下排列，所以这条路径只经过代码审阅。
 - **CI 覆盖不到多显示器。** GitHub 的 macOS 机器只有一块 1024×768 的显示器，CI 里也只跑冒烟测试；遮挡、全屏、串门、伙伴团四套只在 Mac 本地跑过。可以把其中不依赖真实双屏的部分接进 CI。
-- **Linux 版没有桌面伙伴。** 伙伴、串门都只在 macOS 版里；要让 Linux 也有，是一个需要先设计的新功能。
+- **Linux 版正转向 X11 独立程序承载完整场景。** 场景库（buddies、snowballs、piles、festive、particles 的 Go 移植，`linux/x11/internal/scene/`，测试全绿）已完成但尚未接入 app；接入工作分三块：窗口枚举（winlist）、渲染接线、交互输入。GNOME 扩展保留给 Wayland；其在 Xorg+NVIDIA 的渲染事故见上面「教训」。
+- **X11 程序没有用户界面**——扩展在 macOS 风格顶栏菜单里提供的开关下雪、选显示器、统计、偏好设置，X11 程序目前只有命令行参数 + 配置文件 + SIGHUP 重载。要不要托盘图标/控制窗口（纯 Go、无 GTK 依赖是个硬约束，xdg-tray 协议或自绘小窗）是产品决策，未定。
 - 日志里偶尔出现的 `SKView: no drawables available for rendering. Skipping this frame.` 是 SpriteKit 在窗口暂时画不出来时自己跳过的一帧，两块屏上都有，不影响运行。
 
 ## 动这块代码之前要知道的

@@ -870,7 +870,7 @@ function define(deps) {
             }
             const order = this._batchOrder || (this._batchOrder = []);
             order.length = 0;
-            const clips = this._clipRects || (this._clipRects = new Float32Array(512 * 4));
+            const clips = this._clipRects || (this._clipRects = new Float32Array(4096 * 4));
             let nClips = 0;
             let saturated = false;
             const prev = this._prevRects || (this._prevRects = new Float32Array(4096 * 4));
@@ -884,7 +884,7 @@ function define(deps) {
                 if (sp.alpha <= 0.004) {
                     if (hadPx) {
                         // vanished: its old rectangle needs one last repaint
-                        if (nClips < 512) {
+                        if (nClips < 4096) {
                             clips[nClips * 4] = prev[i * 4];
                             clips[nClips * 4 + 1] = prev[i * 4 + 1];
                             clips[nClips * 4 + 2] = prev[i * 4 + 2];
@@ -944,7 +944,7 @@ function define(deps) {
                 const moved = !hadPx || prev[i * 4] !== x0 || prev[i * 4 + 1] !== y0 ||
                     prev[i * 4 + 2] !== x1 || prev[i * 4 + 3] !== y1;
                 if (moved) {
-                    if (nClips < 512) {
+                    if (nClips < 4096) {
                         const cx0 = hadPx ? Math.min(x0, prev[i * 4]) : x0;
                         const cy0 = hadPx ? Math.min(y0, prev[i * 4 + 1]) : y0;
                         const cx1 = hadPx ? Math.max(x1, prev[i * 4 + 2]) : x1;
@@ -992,8 +992,8 @@ function define(deps) {
             // intensity 40). Clipped per flake, only the pixels a flake actually crosses
             // damage the frame: the shell's cost drops to a twentieth of that. Mtk.Rectangle
             // exists on Shell 46+, cairo.RectangleInt on 42-45; without either, the full frame
-            // repaints as before. More than 512 moved flakes saturate the collector and fall
-            // back to a full redraw — at that density the union is the screen anyway.
+            // repaints as before. The collector matches the rect buffers' ceiling; more flakes
+            // than that are already lost upstream.
             this._flakeContent.invalidate();
             const W = actor.width;
             const H = actor.height;
