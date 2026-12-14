@@ -149,10 +149,42 @@ shot 0 scene-drag
 xdotool mouseup 1 sleep 0.5
 
 echo "== 点击穿透测试"
-# xev 在 (500,800) 附近；点击它的中部（不在任何 hit rect 里——该处是 xev 的
-# 窗口，hit rect 只在小伙伴/雪球上）。穿透的标志：xev 输出 ButtonPress。
+# xev 在 (500,800) 附近。穿透的标志：xev 输出 ButtonPress。点击点不能落在任何
+# hit rect 里——拖拽测试刚松开的小伙伴可能正在这一带下落。取最新的状态转储，
+# 在 xev 窗口（78x78+500+800）里挑一个离所有小伙伴都最远的点。
+kill -USR2 $APP; sleep 0.4
+BUDDIES=$(grep "状态 显示器" "$WORK/app-cpu.log" | tail -1 | grep -o '#[0-9]*@[0-9.]*,[0-9.]*' | sed 's/#[0-9]*@//')
+CLICK=$(echo $BUDDIES | awk '
+# 场景坐标 y 向上；转成屏幕坐标 y 向下（1080 高的屏幕），在 xev 窗口里
+# 找一个离所有伙伴最远的格子点。
+{
+	n = 0
+	for (i = 1; i <= NF; i++) {
+		split($i, xy, ",")
+		bx[n] = xy[1] + 0
+		by[n] = 1080 - xy[2]
+		n++
+	}
+	bestd = -1; bcx = 539; bcy = 839
+	for (cx = 505; cx <= 572; cx += 7) {
+		for (cy = 805; cy <= 872; cy += 7) {
+			d = 1e9
+			for (i = 0; i < n; i++) {
+				dd = (cx - bx[i]) * (cx - bx[i]) + (cy - by[i]) * (cy - by[i])
+				if (dd < d) d = dd
+			}
+			if (d > bestd) { bestd = d; bcx = cx; bcy = cy }
+		}
+	}
+	printf "%d %d %d\n", bcx, bcy, (bestd >= 0 ? sqrt(bestd) : 9999)
+}')
+set -- $CLICK
+echo "   点击点 ($1,$2)，离最近的小伙伴约 ${3}px"
+if [ "${3:-9999}" -lt 70 ] 2>/dev/null; then
+	echo "   跳过：xev 窗口里找不到离小伙伴足够远的点（位置随机，重跑即可）"
+else
 BEFORE=$(grep -c ButtonPress "$WORK/xev.log" || true)
-xdotool mousemove 540 850 click 1 sleep 0.6
+xdotool mousemove "$1" "$2" click 1 sleep 0.6
 AFTER=$(grep -c ButtonPress "$WORK/xev.log" || true)
 echo "   xev 收到的 ButtonPress：$BEFORE → $AFTER"
 if [ "$AFTER" -le "$BEFORE" ]; then
@@ -160,6 +192,7 @@ if [ "$AFTER" -le "$BEFORE" ]; then
 	exit 1
 fi
 echo "   通过：覆盖层之外的点击穿透"
+fi
 # 对照：把 xev 挪到小伙伴正下方点击同一位置，覆盖层应当吃掉这一击。
 # （小伙伴在拖拽后被松开，位置未知；用最近一次 dump 的位置。）
 kill -USR2 $APP; sleep 0.4
