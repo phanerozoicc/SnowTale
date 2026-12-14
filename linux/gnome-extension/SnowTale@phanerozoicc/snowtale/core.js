@@ -33,7 +33,10 @@ function define(deps) {
     if (defined)
         return defined;
 
-    const {Clutter, GLib, Gio, GObject, Meta, St, Main, PanelMenu, PopupMenu} = deps;
+    const cairo = imports.cairo;
+    const Cogl = imports.gi.Cogl;
+    const GdkPixbuf = imports.gi.GdkPixbuf;
+    const {Clutter, GLib, Gio, GObject, Meta, Mtk, St, Main, PanelMenu, PopupMenu} = deps;
     const {newSettings, iconsDir, extDir, _, log, logError, openPrefs} = deps;
     const {SnowSim, SnowRender, MonitorSel, SnowCfg, SnowScene, Paint} = deps;
     const {SnowPile, SnowParticles, Snowballs, Buddies, BuddyArt, Festive, FestiveArt, SnowAudio} = deps;
@@ -49,6 +52,11 @@ function define(deps) {
     // GNOME Shell 42 exports the ornament values on the module (PopupMenu.Ornament);
     // PopupMenuBase.Ornament, which older shells had, is undefined there.
     const Ornament = PopupMenu.PopupMenuBase.Ornament || PopupMenu.Ornament;
+
+    /** Quantizes v coarsely: for animation signatures that need not be exact. */
+    function q(v) {
+        return Math.round(v * 20) / 20;
+    }
 
     const SCENE_MODULES = {Pile: SnowPile, Particles: SnowParticles, Snowballs, Buddies, Festive};
     // The scene modules draw through Paint; classic modules cannot import each other.
@@ -109,6 +117,39 @@ function define(deps) {
     }
 
     /** A menu item that toggles (check mark) without closing the menu — for multi-selection. */
+    /**
+     * All falling flakes of one monitor in a single actor: the paint builds one texture node
+     * per (sprite, alpha bucket) and batches every flake of that bucket into it with
+     * add_rectangles. One actor where there used to be one per flake — hundreds of moving
+     * actors made the compositor's paint walk and damage bookkeeping cost most of a core.
+     * Flake data arrives as flat typed arrays; nothing is allocated per flake per frame.
+     */
+    var SnowFlakeActor = GObject.registerClass({
+        GTypeName: 'SnowTaleFlakes',
+    }, class SnowFlakeActor extends Clutter.Actor {
+        _init() {
+            super._init({reactive: false});
+            // texture key -> {texture, color} built by the owning SnowView, and the flat
+            // batch arrays filled per frame: for each bucket, x0 y0 x1 y1 quads in order.
+            this.batches = null;      // [{key, node color alpha, count, coords: Float32Array}]
+        }
+
+        vfunc_paint(node, paintContext) {
+            const batches = this.batches;
+            if (batches) {
+                for (let b = 0; b < batches.length; b++) {
+                    const batch = batches[b];
+                    if (!batch.texture || batch.count === 0)
+                        continue;
+                    const tn = new Clutter.TextureNode(batch.texture, batch.color,
+                        Cogl.PipelineFilter.LINEAR, Cogl.PipelineFilter.LINEAR);
+                    tn.add_rectangles(batch.coords.subarray(0, batch.count * 4), batch.count);
+                    node.add_child(tn);
+                }
+            }
+        }
+    });
+
     var SnowToggleItem = GObject.registerClass({
         Signals: { 'toggled': { param_types: [] } },
     }, class SnowToggleItem extends PopupMenu.PopupMenuItem {
@@ -123,40 +164,55 @@ function define(deps) {
     });
 
     /**
-     * The drawable of one scene: an actor of the given size (props) that calls
+     * The drawable of one group of a scene: an actor of the given size (props) that calls
      * onDraw(cairo context, device pixels per logical pixel) whenever the shell repaints it,
-     * plus redraw() to ask for that. This is the part that changed between shells: up to
-     * GNOME Shell 45 an actor's content is a Clutter.Canvas, drawn at `scale` times the
-     * monitor's size; since 46 that class no longer exists and the actor itself is an
-     * St.DrawingArea whose cairo surface has the size the shell chooses for it.
+     * plus redraw() to ask for that and resize() when the group moved. This is the part that
+     * changed between shells: up to GNOME Shell 45 an actor's content is a Clutter.Canvas,
+     * drawn at `scale` times the actor's size; since 46 that class no longer exists and the
+     * actor itself is an St.DrawingArea whose cairo surface has the size the shell chooses for it.
+     *
+     * The drawing is cheap precisely because these actors are small: the shell re-composites
+     * only the rectangles a repaint damages. One full-monitor actor that is repainted every
+     * frame (the architecture before this) kept the whole stage permanently damaged.
      */
     function createLayer(owner, props, scale, onDraw) {
         if (typeof Clutter.Canvas === 'function') {
             const canvas = new Clutter.Canvas();
             canvas.connectObject('draw', (canvas, cr) => onDraw(cr, scale), owner);
             canvas.set_scale_factor(scale);
-            canvas.set_size(props.width, props.height);
+            canvas.set_size(Math.max(1, props.width), Math.max(1, props.height));
             const actor = new Clutter.Actor(props);
             actor.content = canvas;
+            let width = props.width;
+            let height = props.height;
             return {
                 actor,
                 redraw: () => canvas.invalidate(),
+                resize: (w, h) => {
+                    if (w === width && h === height)
+                        return;
+                    width = w;
+                    height = h;
+                    canvas.set_size(Math.max(1, w), Math.max(1, h));   // also invalidates
+                },
                 disconnect: () => canvas.disconnectObject(owner),
             };
         }
         const area = new St.DrawingArea(props);
         area.connectObject('repaint', () => {
             const [w, h] = area.get_surface_size();
-            const surfaceScale = w / props.width;
+            const aw = Math.max(1, area.width);
+            const ah = Math.max(1, area.height);
             const cr = area.get_context();
             cr.save();
-            cr.scale(surfaceScale, h / props.height);   // the simulation runs in monitor coordinates
-            onDraw(cr, surfaceScale);
+            cr.scale(w / aw, h / ah);   // the drawing runs in logical (scene) coordinates
+            onDraw(cr, w / aw);
             cr.restore();
         }, owner);
         return {
             actor: area,
             redraw: () => area.queue_repaint(),
+            resize: () => {},
             disconnect: () => area.disconnectObject(owner),
         };
     }
@@ -204,8 +260,12 @@ function define(deps) {
             this.scene.flakes = this.sim;
             this.applySimSettings();
 
-            // Everything of this monitor in one actor directly above the windows: the layer
-            // with the drawing, and the pointer targets above it.
+            // Everything of this monitor in one actor directly above the windows. Inside it
+            // the drawing is split into many SMALL actors — one per pile, garland, tree,
+            // buddy crowd, effect — plus one texture actor per falling flake, so a frame
+            // only damages the few rectangles that actually changed instead of the whole
+            // monitor (repainting one full-monitor canvas every frame kept the compositor
+            // busy re-compositing the entire stage and cost most of a core).
             this.actor = new Clutter.Actor({
                 name: 'snowTaleSnow',
                 reactive: false,
@@ -214,9 +274,17 @@ function define(deps) {
                 width,
                 height,
             });
-            this._layer = createLayer(this, {reactive: false, x: 0, y: 0, width, height},
-                canvasScale(index, width, height), (cr, scale) => this._onDraw(cr, scale));
-            this.actor.add_child(this._layer.actor);
+            this._scale = canvasScale(index, width, height);
+            this._groups = [];          // the scene-content actors (bottom ... top), z-ranked
+            this._forceRepaint = true;  // settings changed / just created: repaint everything once
+            this._makeStaticGroups();
+            // one actor for every flake of this monitor (see the class for why)
+            this._flakeLayer = new Clutter.Actor({reactive: false, x: 0, y: 0, width, height});
+            this._flakeActor = new SnowFlakeActor();
+            this._flakeActor.set_size(width, height);
+            this._flakeLayer.add_child(this._flakeActor);
+            this._flakeForceRedraw = true;
+            this.actor.add_child(this._flakeLayer);
             this.actor.connectObject('notify::visible', () => this._onNotifyVisible(), this);
 
             const layoutManager = Main.layoutManager;
@@ -249,18 +317,675 @@ function define(deps) {
             });
         }
 
-        _onDraw(cr, scale) {
+        // ----- the scene actors --------------------------------------------------------------
+        //
+        // One small actor per scene group. A group's spec: {key, rank, slow, hideFs, rect, draw,
+        // sig} — rect(scene) is the group's bounding box in scene coordinates (y upwards) or null
+        // when the group has nothing to show; draw(scene, cr) paints it there; sig(scene) is a
+        // cheap value that changes whenever the pixels can change (scene.t for groups that are
+        // animated anyway). slow groups (the piles) repaint at most twice a second — their snow
+        // grows slowly, and their content is expensive enough to be worth throttling.
+
+        /** A bounding box {x, y, w, h} covering boxes(items), or null when there is nothing. */
+        static _union(items, box) {
+            let x0 = Infinity;
+            let y0 = Infinity;
+            let x1 = -Infinity;
+            let y1 = -Infinity;
+            let n = 0;
+            for (let i = 0; i < items.length; i++) {
+                const b = box(items[i]);
+                if (!b)
+                    continue;
+                n++;
+                x0 = Math.min(x0, b.x);
+                y0 = Math.min(y0, b.y);
+                x1 = Math.max(x1, b.x + b.w);
+                y1 = Math.max(y1, b.y + b.h);
+            }
+            return n ? {x: x0, y: y0, w: x1 - x0, h: y1 - y0} : null;
+        }
+
+        /** The rect a pile's snow occupies (it grows mounds above its nominal depth). */
+        static _pileRect(pile) {
+            if (!pile || pile.total < 0.5)
+                return null;
+            return {x: pile.minX - 2, y: pile.topY - 4, w: pile.width + 4, h: pile.maxH * 2.3 + 10};
+        }
+
+        /**
+         * A cheap fingerprint of what a pile's drawing depends on: amount, position, slumping
+         * shape (the squared heights catch redistribution, which conserves the total) and the
+         * occlusion pattern. Computed only on the slow tick.
+         */
+        static _pileSig(pile) {
+            if (!pile)
+                return 0;
+            let sig = pile.total * 1.7 + pile.minX * 3 + pile.topY * 5 + pile.width;
+            const h = pile.h;
+            const occ = pile.occ;
+            let sq = 0;
+            let oc = 0;
+            const stride = Math.max(1, Math.floor(pile.n / 24));
+            for (let c = 0; c < pile.n; c += stride) {
+                sq += h[c] * h[c];
+                oc = oc * 2 + occ[c];
+            }
+            return sig + sq * 0.31 + oc;
+        }
+
+        static _garlandRect(g) {
+            if (!g || g.hidden)
+                return null;
+            return {x: g.x - 16, y: g.y - 46, w: g.width + 32, h: 50};
+        }
+
+        /** The fixed groups of every scene, in draw order (the rank is the z position). */
+        _staticSpecs() {
+            const F = () => this.scene.festive;
+            const P = () => this.scene.particles;
+            return [
+                {
+                    key: 'night', rank: 10, sig: () => 1,
+                    rect: s => ({x: 0, y: 0, w: s.width, h: s.height}),
+                    draw: (s, cr) => F().drawNight(cr),
+                },
+                {
+                    key: 'ground-pile', rank: 21, slow: true, hideFs: true,
+                    rect: s => SnowView._pileRect(s.ground),
+                    draw: (s, cr) => s.ground.draw(cr),
+                    contentSig: s => SnowView._pileSig(s.ground),
+                },
+                {
+                    key: 'clumps', rank: 50, hideFs: true,
+                    rect: s => SnowView._union(P().clumps,
+                        c => ({x: c.x - 8, y: c.y - 8, w: 16, h: 16})),
+                    draw: (s, cr) => P().drawClumps(cr),
+                },
+                {
+                    key: 'balls', rank: 60, hideFs: true,
+                    rect: s => SnowView._union(s.balls.list,
+                        b => b.hidden ? null : {x: b.x - b.r - 14, y: b.y - b.r - 14, w: 2 * (b.r + 14), h: 2 * (b.r + 14)}),
+                    draw: (s, cr) => s.balls.draw(cr),
+                    sig: s => {
+                        let sig = 0;
+                        const list = s.balls.list;
+                        for (let i = 0; i < list.length; i++) {
+                            const b = list[i];
+                            sig += q(b.x) * 3 + q(b.y) * 5 + q(b.speckRot || 0) * 2 + q(b.r) * 7 +
+                                (b.hidden ? 1 : 0) +
+                                // the pop-in scale animation
+                                q(Math.min(1, Math.max(0, s.t - (b.popT === undefined ? 1e9 : b.popT))));
+                        }
+                        return sig;
+                    },
+                },
+                {
+                    key: 'gifts', rank: 70, hideFs: true,
+                    rect: s => SnowView._union(F().gifts,
+                        g => g.hidden ? null : {x: g.x - 26, y: g.y - 8, w: 52, h: 58}),
+                    draw: (s, cr) => F().drawGifts(cr),
+                    sig: s => {
+                        let sig = 0;
+                        const gifts = F().gifts;
+                        for (let i = 0; i < gifts.length; i++) {
+                            const g = gifts[i];
+                            sig += q(g.x) + q(g.y) * 3 + q(g.rot) * 5 + (g.hidden ? 1 : 0) +
+                                (g.state === 'dying'
+                                    ? q(Math.min(1, (s.t - g.animT0) / (g.dieSlow ? 0.8 : 0.22)))
+                                    : 0);
+                        }
+                        return sig;
+                    },
+                },
+                {
+                    key: 'buddies', rank: 80, hideFs: true,
+                    rect: s => SnowView._union(s.buddies.list,
+                        b => b.hidden ? null : {x: b.x - 48, y: b.y - 16, w: 96, h: 100}),
+                    draw: (s, cr) => s.buddies.draw(cr),
+                },
+                {
+                    key: 'bursts', rank: 90,
+                    rect: s => {
+                        const a = SnowView._union(P().bursts,
+                            b => ({x: b.x0 - 80, y: b.y0 - 30, w: 160, h: 130}));
+                        const c = SnowView._union(P().fireworks,
+                            b => ({x: b.x0 - 80, y: b.y0 - 80, w: 160, h: 160}));
+                        if (a && c)
+                            return {x: Math.min(a.x, c.x), y: Math.min(a.y, c.y),
+                                w: Math.max(a.x + a.w, c.x + c.w) - Math.min(a.x, c.x),
+                                h: Math.max(a.y + a.h, c.y + c.h) - Math.min(a.y, c.y)};
+                        return a || c;
+                    },
+                    draw: (s, cr) => P().drawBursts(cr),
+                },
+                {
+                    key: 'top-garland', rank: 100, rate: 12,
+                    rect: () => SnowView._garlandRect(F().topGarland),
+                    draw: (s, cr) => {
+                        const g = F().topGarland;
+                        if (g && !g.hidden && FestiveArt)
+                            FestiveArt.drawGarland(cr, g);
+                    },
+                },
+                {
+                    key: 'top-effects', rank: 105,
+                    rect: s => {
+                        const f = F();
+                        return SnowView._union(f._fx, fx => {
+                            const r = fx.kind === 'ring' ? 70 : 12;
+                            return {x: fx.x - r, y: fx.y - r, w: 2 * r, h: 2 * r};
+                        }) || (f.meteor
+                            ? {x: f.meteor.x - 26, y: f.meteor.y - 26, w: 52, h: 52}
+                            : null);
+                    },
+                    draw: (s, cr) => {
+                        const f = F();
+                        const t = s.t;
+                        if (f.meteor)
+                            FestiveArt.drawMeteor(cr, f.meteor);
+                        for (let i = 0; i < f._fx.length; i++)
+                            FestiveArt.drawFx(cr, f._fx[i], t);
+                    },
+                },
+                {
+                    key: 'plows', rank: 110,
+                    rect: s => {
+                        const f = F();
+                        const a = SnowView._union(f.sweepers,
+                            sw => ({x: sw.x - 100, y: sw.y - 30, w: 200, h: 100}));
+                        const b = SnowView._union(f._sparkles,
+                            sp => ({x: sp.x - 8, y: sp.y - 8, w: 16, h: 16}));
+                        const parts = [a, b].filter(x => x);
+                        if (f.reindeer)
+                            parts.push({x: f.reindeer.x - 210, y: f.reindeer.y - 50, w: 420, h: 110});
+                        if (!parts.length)
+                            return null;
+                        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+                        for (const p of parts) {
+                            x0 = Math.min(x0, p.x);
+                            y0 = Math.min(y0, p.y);
+                            x1 = Math.max(x1, p.x + p.w);
+                            y1 = Math.max(y1, p.y + p.h);
+                        }
+                        return {x: x0, y: y0, w: x1 - x0, h: y1 - y0};
+                    },
+                    draw: (s, cr) => F().drawPlows(cr),
+                },
+            ];
+        }
+
+        /** The spec of a dynamic group: a window pile, a window garland or one tree. */
+        _groupFactory(key) {
+            const F = () => this.scene.festive;
+            if (key.startsWith('wpile:')) {
+                const id = key.slice(6);
+                return {
+                    key, rank: 20, slow: true, hideFs: true, dynamic: true,
+                    rect: s => {
+                        const win = s.windows.find(w => String(w.id) === id);
+                        return win ? SnowView._pileRect(win.pile) : null;
+                    },
+                    draw: (s, cr) => {
+                        const win = s.windows.find(w => String(w.id) === id);
+                        if (win && win.pile)
+                            win.pile.draw(cr);
+                    },
+                    contentSig: s => {
+                        const win = s.windows.find(w => String(w.id) === id);
+                        return win ? SnowView._pileSig(win.pile) : 0;
+                    },
+                };
+            }
+            if (key.startsWith('wgar:')) {
+                const id = key.slice(5);
+                return {
+                    key, rank: 30, dynamic: true, rate: 12,
+                    rect: () => SnowView._garlandRect(F().windowGarlands[id]),
+                    draw: (s, cr) => {
+                        const g = F().windowGarlands[id];
+                        if (g && !g.hidden)
+                            FestiveArt.drawGarland(cr, g);
+                    },
+                };
+            }
+            // 'tree:<index>' — index-keyed on purpose: the rect and the paint both look the
+            // tree up live, so a reshuffled array simply re-paints the actors.
+            const index = parseInt(key.slice(5), 10);
+            return {
+                key, rank: 40 + index * 0.01, hideFs: true, dynamic: true, rate: 8,
+                rect: () => {
+                    const tr = F().trees[index];
+                    if (!tr || tr.hidden)
+                        return null;
+                    const sc = tr.currentScale || 1;
+                    return {x: tr.x - 38 * sc - 6, y: tr.y - 8, w: 76 * sc + 12, h: 90 * sc + 14};
+                },
+                draw: (s, cr) => {
+                    const tr = F().trees[index];
+                    if (tr && !tr.hidden)
+                        FestiveArt.drawTree(cr, tr, s.t);
+                },
+            };
+        }
+
+        _makeStaticGroups() {
+            for (const spec of this._staticSpecs())
+                this._makeGroup(spec);
+        }
+
+        /** The actor the group of `rank` must be inserted below (the flakes are the anchor). */
+        _groupSiblingAbove(rank) {
+            let best = null;
+            for (let i = 0; i < this._groups.length; i++) {
+                const g = this._groups[i];
+                if (g.spec.rank > rank && (best === null || g.spec.rank < best.spec.rank))
+                    best = g;
+            }
+            return best ? best.actor : (this._flakeLayer || null);
+        }
+
+        _makeGroup(spec) {
+            const g = {
+                spec, dynamic: !!spec.dynamic,
+                sig: undefined, paintedSig: undefined,
+                visible: false, rect: null,
+                layer: null, actor: null,
+            };
+            g.layer = createLayer(this, {reactive: false, x: 0, y: 0, width: 4, height: 4},
+                this._scale, cr => this._paintGroup(cr, g));
+            g.actor = g.layer.actor;
+            const above = this._groupSiblingAbove(spec.rank);
+            if (above)
+                this.actor.insert_child_below(g.actor, above);
+            else
+                this.actor.add_child(g.actor);
+            g.actor.visible = false;
+            this._groups.push(g);
+            this._groups.sort((a, b) => a.spec.rank - b.spec.rank);
+            return g;
+        }
+
+        /** Keeps the dynamic group actors (window piles, window garlands, trees) in sync. */
+        _syncDynamicGroups() {
+            const scene = this.scene;
+            const want = {};
+            for (let i = 0; i < scene.windows.length; i++) {
+                if (scene.windows[i].pile)
+                    want['wpile:' + scene.windows[i].id] = true;
+            }
+            for (const id of Object.keys(scene.festive.windowGarlands))
+                want['wgar:' + id] = true;
+            for (let i = 0; i < scene.festive.trees.length; i++)
+                want['tree:' + i] = true;
+            const have = this._groupKeys || (this._groupKeys = {});
+            for (const key of Object.keys(have))
+                delete have[key];
+            for (let i = 0; i < this._groups.length; i++)
+                have[this._groups[i].spec.key] = true;
+            for (const key of Object.keys(want)) {
+                if (!have[key])
+                    this._makeGroup(this._groupFactory(key));
+            }
+            for (let i = this._groups.length - 1; i >= 0; i--) {
+                const g = this._groups[i];
+                if (g.dynamic && !want[g.spec.key]) {
+                    g.layer.disconnect();
+                    g.actor.destroy();
+                    this._groups.splice(i, 1);
+                }
+            }
+        }
+
+        /** The group's rect snapped to integer device-independent pixels, inside the monitor. */
+        _groupRect(raw) {
+            if (!raw)
+                return null;
+            const W = this.scene.width;
+            const H = this.scene.height;
+            let x0 = Math.max(0, Math.floor(raw.x) - 1);
+            let y0 = Math.max(0, Math.floor(raw.y) - 1);
+            let x1 = Math.min(W, Math.ceil(raw.x + raw.w) + 1);
+            let y1 = Math.min(H, Math.ceil(raw.y + raw.h) + 1);
+            if (x1 <= x0 || y1 <= y0)
+                return null;
+            return {x: x0, y: y0, w: x1 - x0, h: y1 - y0};
+        }
+
+        /** The canvas of one group repaints: clear, then draw in scene coordinates. */
+        _paintGroup(cr, g) {
             try {
-                // The scene draws with y upwards from the monitor's bottom edge.
                 cr.save();
-                cr.translate(0, this.scene.height);
-                cr.scale(1, -1);
-                this.scene.draw(cr);
+                cr.identityMatrix();
+                cr.setOperator(cairo.Operator.CLEAR);
+                cr.paint();
                 cr.restore();
-                // The falling flakes have their own (y downwards) simulation.
-                SnowRender.draw(cr, this._atlas, this.sim, scale);
+                cr.save();
+                const r = g.rect;
+                if (r) {
+                    // Scene coordinates have y upwards from the monitor's bottom edge; the
+                    // group's origin is its rect's lower-left corner in those coordinates.
+                    cr.translate(0, r.h);
+                    cr.scale(1, -1);
+                    cr.translate(-r.x, -r.y);
+                    g.spec.draw(this.scene, cr);
+                }
+                cr.restore();
             } catch (e) {
-                logError(e, '[SnowTale] drawing a frame failed');
+                logError(e, '[SnowTale] drawing a scene group failed');
+            }
+        }
+
+        /** One frame of the scene actors: visibility, position, and the repaints that are due. */
+        _updateGroups() {
+            this._syncDynamicGroups();
+            const scene = this.scene;
+            const paused = scene.paused;
+            const forceAll = this._forceRepaint;
+            // Rasterizing a group's cairo drawing is expensive (it happens synchronously in
+            // queue_repaint), so animated groups repaint at most at a fraction of the frame
+            // rate — the falling flakes (cheap GPU sprites) still move at full speed; a
+            // twinkling garland or a pulsing tree does not visibly change that fast. Groups
+            // that MOVE (buddies, plows, effects) get half the frame rate.
+            const moveRate = Math.max(12, Math.min(30, scene.settings.fps / 2));
+            for (let i = 0; i < this._groups.length; i++) {
+                const g = this._groups[i];
+                const spec = g.spec;
+                const hidden = paused || (scene.fullscreen && spec.hideFs);
+                let r = null;
+                if (!hidden) {
+                    try {
+                        r = this._groupRect(spec.rect(scene));
+                    } catch (e) {
+                        r = null;
+                    }
+                }
+                const wantVisible = !!r;
+                if (wantVisible !== g.visible) {
+                    g.actor.visible = wantVisible;
+                    g.visible = wantVisible;
+                    if (wantVisible)
+                        g.paintedSig = undefined;    // repaint once when the group reappears
+                }
+                if (!wantVisible)
+                    continue;
+                if (!g.rect || r.x !== g.rect.x || r.y !== g.rect.y)
+                    g.actor.set_position(r.x, scene.height - r.y - r.h);
+                if (!g.rect || r.w !== g.rect.w || r.h !== g.rect.h)
+                    g.actor.set_size(r.w, r.h);
+                g.rect = r;
+                const sig = spec.sig ? spec.sig(scene) : scene.t;
+                if (sig === g.sig)
+                    continue;
+                g.sig = sig;
+                let repaint = forceAll || sig !== g.paintedSig;
+                if (repaint && g.paintedSig !== undefined && !forceAll) {
+                    if (spec.slow) {
+                        // Piles: at most twice a second, and only when the snow actually
+                        // changed since the last repaint — a full pile costs nothing at all.
+                        if (scene.t - g.paintedAt < 0.45 || !spec.contentSig ||
+                            spec.contentSig(scene) === g.paintedContent)
+                            repaint = false;
+                    } else if (scene.t - g.paintedAt < 1 / (spec.rate || moveRate)) {
+                        repaint = false;
+                    }
+                }
+                if (!repaint)
+                    continue;
+                g.paintedSig = sig;
+                g.paintedContent = spec.contentSig ? spec.contentSig(scene) : 0;
+                g.paintedAt = scene.t;
+                g.layer.resize(r.w, r.h);
+                g.layer.redraw();
+            }
+            this._forceRepaint = false;
+        }
+
+        // ----- the falling flakes: one small texture actor per flake ------------------------------
+
+        /**
+         * The flake sprites as GPU textures, one per (shape, ladder size), shared by all
+         * monitors through the atlas. gjs' cairo has no pixel access, so the surface takes
+         * a PNG round trip (the sprite is painted exactly like the canvas renderer paints it,
+         * then converted to the premultiplied BGRA Clutter wants).
+         */
+        _spriteTexture(shape, sizeIndex) {
+            const key = shape + ':' + sizeIndex;
+            const cache = this._atlas.textures || (this._atlas.textures = {});
+            if (cache[key] !== undefined)
+                return cache[key];
+            let tex = null;
+            try {
+                const surface = SnowRender.sprite(this._atlas, shape, sizeIndex, SnowRender.LEVELS - 1);
+                const w = surface.getWidth();
+                const h = surface.getHeight();
+                this._snowPngSeq = (this._snowPngSeq || 0) + 1;
+                const tmp = GLib.build_filenamev([GLib.get_tmp_dir(),
+                    `snowtale-sprite-${key}-${this._snowPngSeq}.png`]);
+                surface.writeToPNG(tmp);
+                const pixbuf = GdkPixbuf.Pixbuf.new_from_file(tmp);
+                GLib.unlink(tmp);
+                const src = new Uint8Array(pixbuf.get_pixels());
+                const rowstride = pixbuf.get_rowstride();
+                const channels = pixbuf.get_n_channels();
+                const out = new Uint8Array(w * h * 4);
+                for (let y = 0; y < h; y++) {
+                    for (let x = 0; x < w; x++) {
+                        const si = y * rowstride + x * channels;
+                        const di = (y * w + x) * 4;
+                        const a = src[si + 3];
+                        out[di] = (src[si + 2] * a + 127) / 255 | 0;
+                        out[di + 1] = (src[si + 1] * a + 127) / 255 | 0;
+                        out[di + 2] = (src[si] * a + 127) / 255 | 0;
+                        out[di + 3] = a;
+                    }
+                }
+                const image = new Clutter.Image();
+                image.set_bytes(new GLib.Bytes(out), Cogl.PixelFormat.BGRA_8888_PRE, w, h, w * 4);
+                tex = {image, width: w};
+            } catch (e) {
+                logError(e, '[SnowTale] uploading a flake sprite failed');
+            }
+            cache[key] = tex;
+            return tex;
+        }
+
+        /**
+         * The cogl texture behind a sprite image, wrapped with the modulation color of one
+         * alpha bucket. Buckets are eighths: per-flake alpha lands in the nearest, the 1/16
+         * error is invisible against the sky.
+         */
+        _textureFor(spriteKey, alphaBucket) {
+            if (!this._texCache)
+                this._texCache = {};
+            const key = spriteKey + '@' + alphaBucket;
+            let entry = this._texCache[key];
+            if (entry)
+                return entry;
+            const comma = spriteKey.indexOf(':');
+            const tex = this._spriteTexture(Number(spriteKey.slice(0, comma)), Number(spriteKey.slice(comma + 1)));
+            if (!tex) {
+                this._texCache[key] = null;
+                return null;
+            }
+            const texture = tex.image.get_texture();
+            if (!texture) {
+                this._texCache[key] = null;
+                return null;
+            }
+            const alpha = Math.max(8, Math.round((alphaBucket + 0.5) * 255 / 8));
+            entry = {
+                texture,
+                color: Clutter.Color.new(255, 255, 255, Math.min(255, alpha)),
+                width: tex.width,
+            };
+            this._texCache[key] = entry;
+            return entry;
+        }
+
+        /**
+         * Batches every flake into the single SnowFlakeActor: flat per-bucket coordinate
+         * arrays, one clip for everything that moved. The actor only repaints the union of
+         * the rectangles the flakes actually cover (old and new), so the compositor redraws
+         * at most what a moving snowflake touches — not the whole monitor.
+         */
+        _updateFlakes() {
+            const sim = this.sim;
+            if (!sim)
+                return;
+            const actor = this._flakeActor;
+            if (!actor)
+                return;
+            const n = sim.count;
+            const scale = this._scale;
+            const xs = sim.x;
+            const ys = sim.y;
+            const sp = this._flakePick || (this._flakePick = {});
+            // buckets: key = shape*100 + sizeIndex, alpha bucket = 0..7 — linearized to one
+            // batch index each; batches keep their own coordinate arrays across frames.
+            if (!this._batches)
+                this._batches = {};
+            const batches = this._batches;
+            for (const key in batches) {
+                batches[key].count = 0;
+                batches[key].listed = false;
+            }
+            const order = this._batchOrder || (this._batchOrder = []);
+            order.length = 0;
+            const prev = this._prevRects || (this._prevRects = new Float32Array(4096 * 4));
+            const curr = this._currRects || (this._currRects = new Float32Array(4096 * 4));
+            let dirtyX0 = 1e9, dirtyY0 = 1e9, dirtyX1 = -1e9, dirtyY1 = -1e9;
+            let dirty = this._flakeForceRedraw === true;
+            this._flakeForceRedraw = false;
+            let visible = 0;
+            for (let i = 0; i < n; i++) {
+                SnowRender.flakeSprite(sim, i, scale, sp);
+                const hadPx = prev[i * 4 + 2] > prev[i * 4];    // was drawn last frame?
+                if (sp.alpha <= 0.004) {
+                    if (hadPx) {
+                        // vanished: its old rectangle needs one last repaint
+                        dirtyX0 = Math.min(dirtyX0, prev[i * 4]);
+                        dirtyY0 = Math.min(dirtyY0, prev[i * 4 + 1]);
+                        dirtyX1 = Math.max(dirtyX1, prev[i * 4 + 2]);
+                        dirtyY1 = Math.max(dirtyY1, prev[i * 4 + 3]);
+                        dirty = true;
+                        prev[i * 4 + 2] = prev[i * 4];
+                    }
+                    continue;
+                }
+                const key = sp.shape * 100 + sp.sizeIndex;
+                const alphaBucket = Math.min(7, Math.max(0, Math.round(sp.alpha * 8 - 0.5)));
+                const bkey = key * 8 + alphaBucket;
+                let batch = batches[bkey];
+                if (!batch) {
+                    batch = batches[bkey] = {
+                        entry: this._textureFor(String(sp.shape) + ':' + sp.sizeIndex, alphaBucket),
+                        count: 0,
+                        coords: new Float32Array(512 * 4),
+                    };
+                }
+                if (!batch.entry) {
+                    prev[i * 4 + 2] = prev[i * 4];
+                    continue;
+                }
+                const wLogical = Math.max(1, sp.ratio * (batch.entry.width / scale));
+                const half = wLogical / 2;
+                const x0 = Math.round(xs[i] - half);
+                const y0 = Math.round(ys[i] - half);
+                const x1 = x0 + Math.ceil(wLogical);
+                const y1 = y0 + Math.ceil(wLogical);
+                if (batch.count * 4 + 4 > batch.coords.length) {
+                    const bigger = new Float32Array(batch.coords.length * 2);
+                    bigger.set(batch.coords);
+                    batch.coords = bigger;
+                }
+                const o = batch.count * 4;
+                batch.coords[o] = x0;
+                batch.coords[o + 1] = y0;
+                batch.coords[o + 2] = x1;
+                batch.coords[o + 3] = y1;
+                batch.count++;
+                if (!batch.listed) {
+                    batch.listed = true;
+                    order.push(bkey);
+                }
+                curr[i * 4] = x0;
+                curr[i * 4 + 1] = y0;
+                curr[i * 4 + 2] = x1;
+                curr[i * 4 + 3] = y1;
+                visible++;
+                // damage: union of the old and the new rectangle, but only when the flake
+                // actually moved or changed bucket — a motionless flake repaints nothing.
+                const moved = !hadPx || prev[i * 4] !== x0 || prev[i * 4 + 1] !== y0 ||
+                    prev[i * 4 + 2] !== x1 || prev[i * 4 + 3] !== y1;
+                if (moved) {
+                    dirtyX0 = Math.min(dirtyX0, x0, hadPx ? prev[i * 4] : x0);
+                    dirtyY0 = Math.min(dirtyY0, y0, hadPx ? prev[i * 4 + 1] : y0);
+                    dirtyX1 = Math.max(dirtyX1, x1, hadPx ? prev[i * 4 + 2] : x1);
+                    dirtyY1 = Math.max(dirtyY1, y1, hadPx ? prev[i * 4 + 3] : y1);
+                    dirty = true;
+                }
+            }
+            // publish the batches in a stable order and swap the rect buffers
+            const list = this._batchList || (this._batchList = []);
+            list.length = 0;
+            for (let i = 0; i < order.length; i++) {
+                const batch = batches[order[i]];
+                if (batch.count > 0 && batch.entry) {
+                    batch.texture = batch.entry.texture;
+                    batch.color = batch.entry.color;
+                    list.push(batch);
+                }
+            }
+            actor.batches = list;
+            const swap = this._prevRects;
+            this._prevRects = curr;
+            this._currRects = swap;
+            if (!dirty) {
+                if (actor.visible !== (visible > 0))
+                    actor.visible = visible > 0;
+                return;
+            }
+            actor.visible = visible > 0;
+            if (!actor.visible) {
+                actor.queue_redraw();
+                return;
+            }
+            // clamp to the monitor and repaint exactly the damaged band
+            const W = actor.width;
+            const H = actor.height;
+            const cx0 = Math.max(0, dirtyX0);
+            const cy0 = Math.max(0, dirtyY0);
+            const cx1 = Math.min(W, dirtyX1);
+            const cy1 = Math.min(H, dirtyY1);
+            if (cx1 > cx0 && cy1 > cy0 && actor.queue_redraw_with_clip) {
+                // Mtk.Rectangle on Shell 46+, cairo.RectangleInt on 42-45; neither is fatal.
+                let clip = null;
+                try {
+                    if (Mtk && Mtk.Rectangle)
+                        clip = new Mtk.Rectangle({
+                            x: cx0, y: cy0,
+                            width: Math.ceil(cx1 - cx0), height: Math.ceil(cy1 - cy0),
+                        });
+                    else if (cairo.RectangleInt)
+                        clip = new cairo.RectangleInt({
+                            x: cx0, y: cy0,
+                            width: Math.ceil(cx1 - cx0), height: Math.ceil(cy1 - cy0),
+                        });
+                } catch (e) {
+                    clip = null;
+                }
+                let clipped = false;
+                if (clip) {
+                    try {
+                        actor.queue_redraw_with_clip(clip);
+                        clipped = true;
+                    } catch (e) { /* fall through to a full redraw */ }
+                }
+                if (!clipped)
+                    actor.queue_redraw();
+            } else {
+                actor.queue_redraw();
             }
         }
 
@@ -309,8 +1034,9 @@ function define(deps) {
             this._applyVisibility();
         }
 
+        /** Settings changed (or a rebuild): repaint every group once on the next frame. */
         redraw() {
-            this._layer.redraw();
+            this._forceRepaint = true;
         }
 
         /** Global (shell) coordinates -> scene coordinates. */
@@ -455,21 +1181,49 @@ function define(deps) {
 
         // ----- frame -------------------------------------------------------------------------
 
-        /** One step of this monitor: pointer, windows, the scene, its pointer targets, a redraw. */
+        /** One step of this monitor: pointer, windows, the scene, its actors, its pointer targets. */
         frame(dt) {
             this._updatePointer();
-            this._pollWindows();
+            // The window poll is expensive (it walks every window actor); the scene itself
+            // expects it no faster than the macOS app's 30 Hz window poll.
+            const t = this.scene.t;
+            if (t - (this._lastPollT || 0) >= 1 / 30 || this._lastPollT === undefined) {
+                this._lastPollT = t;
+                this._pollWindows();
+            }
             this._syncFullscreen();
             this.scene.step(dt);
-            this._syncHits(this.scene.hitRegions());
-            this.redraw();
+            // The group bookkeeping (a dozen rect/sig computations) is decided by the same
+            // 30 Hz ceiling the repaints obey — running it faster never changes a decision.
+            if (t - (this._lastGroupsT || 0) >= 1 / 30 || this._lastGroupsT === undefined) {
+                this._lastGroupsT = t;
+                this._updateGroups();
+            }
+            this._updateFlakes();
+            // Pointer targets are for the human hand; 10 Hz is plenty and saves a pile of
+            // small object allocations per frame.
+            if (t - (this._lastHitsT || 0) >= 0.1 || this._lastHitsT === undefined) {
+                this._lastHitsT = t;
+                this._syncHits(this.scene.hitRegions());
+            }
         }
 
         destroy() {
             this.onVisibilityChanged = null;
             this.scene.destroy();
             this.actor.disconnectObject(this);
-            this._layer.disconnect();
+            for (let i = 0; i < this._groups.length; i++)
+                this._groups[i].layer.disconnect();
+            this._groups = [];
+            this._batches = null;
+            this._batchList = null;
+            this._texCache = null;
+            this._prevRects = null;
+            this._currRects = null;
+            if (this._flakeActor) {
+                this._flakeActor.batches = null;
+                this._flakeActor = null;
+            }
             for (let i = 0; i < this._hits.length; i++)
                 Main.layoutManager.untrackChrome(this._hits[i].actor);
             this._hits = [];
@@ -640,6 +1394,7 @@ function define(deps) {
             const reconfigure = () => this._reconfigure();
             settings.connectObject(
                 'changed::intensity', reconfigure,
+                'changed::fps', reconfigure,
                 'changed::flake-scale', reconfigure,
                 'changed::wind', reconfigure,
                 'changed::drift-depth', reconfigure,
@@ -1348,6 +2103,18 @@ function define(deps) {
                     if (view.actor.visible)
                         running = true;
                 });
+            }
+            // The crew is placed when the views are built, but at that moment they are often
+            // still hidden (the shell is starting up, the overview is open) — and then
+            // liveScenes() is empty and nobody ever spawns. Re-place the crew whenever the
+            // set of live scenes changes (a monitor comes back, the overview closes).
+            const live = this.liveScenes();
+            const prev = this._crewSceneSet || [];
+            if (live.length !== prev.length || live.some((sc, i) => sc !== prev[i])) {
+                this._crewSceneSet = live;
+                this._crew.setScenes(live);
+                this._crew.settleCrew('a display became visible');
+                this._syncVisitable();
             }
             this._syncFullscreenHidden();
             if (running === this._running)

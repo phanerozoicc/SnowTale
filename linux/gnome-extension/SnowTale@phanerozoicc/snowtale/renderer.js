@@ -225,11 +225,39 @@ var SnowRender = (function () {
             clearAtlas(atlas);
     }
 
+    /**
+     * The sprite one flake of `sim` (index i) maps to, for sprite-actor rendering:
+     * {shape, sizeIndex, ratio} — the atlas sprite (shape, sizeIndex) is a device-pixel
+     * bitmap of LADDER[sizeIndex] diameter; drawn ratio times as large it shows the flake's
+     * current visual diameter. alpha is the flake's current alpha (for the actor's opacity).
+     *   scale   device pixels per logical pixel
+     */
+    function flakeSprite(sim, i, scale, out) {
+        out = out || {};
+        var D = sim.d[i] * scale;
+        if (D < MIN_DIAMETER)
+            D = MIN_DIAMETER;
+        var pos = Math.log(D / LADDER_MIN) / LOG_RATIO;
+        if (!(pos > 0))
+            pos = 0;
+        var lo = Math.floor(pos);
+        var maxIndex = LADDER.length - 1;
+        if (lo > maxIndex)
+            lo = maxIndex;
+        out.shape = sim.tilt[i] < 0 ? 0 : sim.tilt[i] + 1;
+        out.sizeIndex = lo;
+        out.ratio = D / LADDER[lo];
+        out.alpha = sim.a[i];
+        return out;
+    }
+
     return {
         LADDER: LADDER,
         LEVELS: LEVELS,
         createAtlas: createAtlas,
         clearAtlas: clearAtlas,
+        sprite: sprite,
+        flakeSprite: flakeSprite,
         draw: draw,
     };
 })();

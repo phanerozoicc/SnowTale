@@ -7,7 +7,7 @@
 
 'use strict';
 
-const {Clutter, GLib, Gio, GObject, Meta, St} = imports.gi;
+const {Clutter, GLib, Gio, GObject, Meta, Mtk, St} = imports.gi;
 const Main = imports.ui.main;
 const PanelMenu = imports.ui.panelMenu;
 const PopupMenu = imports.ui.popupMenu;
@@ -25,7 +25,7 @@ function _(s) {
 function init() {
     ExtensionUtils.initTranslations(DOMAIN);
     return Snow.core.define({
-        Clutter, GLib, Gio, GObject, Meta, St, Main, PanelMenu, PopupMenu,
+        Clutter, GLib, Gio, GObject, Meta, Mtk, St, Main, PanelMenu, PopupMenu,
         newSettings: () => ExtensionUtils.getSettings(),
         iconsDir: Me.dir.get_child('icons'),
         extDir: Me.dir,

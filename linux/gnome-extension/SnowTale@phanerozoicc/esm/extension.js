@@ -16,6 +16,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import Meta from 'gi://Meta';
+import Mtk from 'gi://Mtk';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
@@ -26,7 +27,7 @@ export default class SnowTaleExtension extends Extension {
         super(metadata); // also binds the translation domain
         const Snow = sharedModules(this.dir);
         this._extension = Snow.core.define({
-            Clutter, GLib, Gio, GObject, Meta, St, Main, PanelMenu, PopupMenu,
+            Clutter, GLib, Gio, GObject, Meta, Mtk, St, Main, PanelMenu, PopupMenu,
             newSettings: () => this.getSettings(),
             iconsDir: this.dir.get_child('icons'),
             _: s => this.gettext(s),
