@@ -419,3 +419,16 @@ msgstr "飘摆"
 #. ----- monitors -----
 msgid "Reset to defaults"
 msgstr "恢复默认设置"
+
+msgid "⏸ Pause the snow"
+msgstr "⏸ 暂停下雪"
+
+msgid "▶ Resume the snow"
+msgstr "▶ 继续下雪"
+
+
+msgid "px"
+msgstr "像素"
+
+msgid "(main display)"
+msgstr "(主显示器)"
