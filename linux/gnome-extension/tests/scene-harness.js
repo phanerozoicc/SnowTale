@@ -147,7 +147,7 @@ function makeScene(real, opts) {
 
 /** A flake simulation for a scene (SnowSim.Sim), as the shell glue would hand it in. */
 function makeFlakes(scene, count) {
-    const sim = new T.simulation.SnowSim(7);
+    const sim = new T.simulation.SnowSim.Sim(7);
     sim.resize(scene.width, scene.height);
     sim.configure({count: count === undefined ? 60 : count, prefill: true});
     scene.flakes = sim;

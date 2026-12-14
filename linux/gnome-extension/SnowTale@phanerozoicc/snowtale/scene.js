@@ -57,10 +57,12 @@ var SnowScene = (function () {
         this._rand = mulberry32(opts.seed === undefined ? 1 : opts.seed);
         this.flakes = opts.flakes || null;    // the falling-flake simulation (SnowSim.Sim), y downwards
         this._flakeLanded = 0;                // flakes that landed since the statistics were last read
+        // What happened in this scene since it was created; the shell glue adds the persisted
+        // baseline when it writes the statistics back (per-scene baselines would double count).
         this.stats = {
-            flakesToday: this.settings.flakesToday || 0,
-            snowmenBuilt: this.settings.snowmenBuilt || 0,
-            plowTrips: this.settings.plowTrips || 0,
+            flakesToday: 0,
+            snowmenBuilt: 0,
+            plowTrips: 0,
         };
         this.onStatsChanged = null;  // called with this.stats after addSnowman() / addPlowTrip()
         this.onSound = null;         // called with 'santa' | 'bells'
@@ -114,10 +116,6 @@ var SnowScene = (function () {
         this.festive.syncSettings();
     };
 
-    Scene.prototype.addFlakesLanded = function (n) {
-        this._flakeLanded += n;
-    };
-
     /**
      * The statistics changed; called by the modules (snowman built, plow trip). The shell glue
      * counts for the whole computer in onStatsChanged(kind); this scene's number is for tests.
@@ -132,13 +130,6 @@ var SnowScene = (function () {
         this.stats.plowTrips++;
         if (this.onStatsChanged)
             this.onStatsChanged('plow');
-    };
-
-    /** Takes the flakes that landed since the last call (for the daily counter). */
-    Scene.prototype.takeLandedFlakes = function () {
-        const n = this._flakeLanded;
-        this._flakeLanded = 0;
-        return n;
     };
 
     /**
@@ -182,7 +173,7 @@ var SnowScene = (function () {
      */
     Scene.prototype.snowSurface = function (x, fromY, toY) {
         const hit = this._pileUnder(x, fromY, toY);
-        return hit ? {pile: hit.pile, y: hit.pile.surface(hit.c)} : null;
+        return hit ? {pile: hit.pile, c: hit.c, y: hit.pile.surface(hit.c)} : null;
     };
 
     /** The frontmost pile with an unoccluded column at x whose base line lies in [toY, fromY]. */
@@ -335,11 +326,8 @@ var SnowScene = (function () {
                     const vy = (rect.maxY - old.maxY) / dt;
                     pile.move(rect.minX + WINDOW_INSET, rect.maxY, width);
                     this._releasePile(pile, {x: vx, y: vy}, win.id);
-                    // What was riding on it strays off when the yank is fast or it is left
-                    // past the edge: it falls down to whatever lies below.
-                    const speed = Math.hypot(vx, vy);
-                    this.buddies.pileYanked(pile, rect.minX + WINDOW_INSET, width, speed, vx, vy);
-                    this.festive.pileYanked(pile, rect.minX + WINDOW_INSET, width, speed, vx, vy);
+                    // What stands on the ledge rides it: the buddies' strips and the trees
+                    // read the pile's position live every frame (buddies.md §3).
                 } else {
                     pile.move(rect.minX + WINDOW_INSET, rect.maxY, width);
                 }
@@ -550,8 +538,8 @@ var SnowScene = (function () {
         sim.step(dt, landTest);
         if (this._flakeLanded > 0) {
             this.stats.flakesToday += this._flakeLanded;
-            if (this.onFlakesLanded)
-                this.onFlakesLanded(this._flakeLanded);
+            if (this.onStatsChanged)
+                this.onStatsChanged('flakes');
             this._flakeLanded = 0;
         }
     };
@@ -576,10 +564,10 @@ var SnowScene = (function () {
                     this.windows[i].pile.relax();
             }
         }
-        if (this.settings.showOverFullscreen || !this.fullscreen) {
-            this.festive.stepEarly(dt);
-            this.stepFlakes(dt);
-        }
+        // SnowScene.swift:575-625: garlands/sleigh/gifts, the flakes and the plows run even in
+        // fullscreen (the flakes fall through); trees, buddies and balls do not.
+        this.festive.stepEarly(dt);
+        this.stepFlakes(dt);
         if (!this.fullscreen) {
             this.festive.stepTrees(dt);
             this.buddies.step(dt);
@@ -587,7 +575,6 @@ var SnowScene = (function () {
         }
         this.particles.step(dt);
         this.festive.stepLate(dt);
-        this.ground.relax();
     };
 
     /** Draws everything except the falling flakes (the shell glue draws those, unflipped). */
@@ -620,7 +607,6 @@ var SnowScene = (function () {
     Scene.prototype.destroy = function () {
         this.onStatsChanged = null;
         this.onSound = null;
-        this.onFlakesLanded = null;
         this.flakes = null;
     };
 

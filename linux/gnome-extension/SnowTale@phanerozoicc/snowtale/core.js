@@ -54,6 +54,9 @@ function define(deps) {
     // The scene modules draw through Paint; classic modules cannot import each other.
     for (const name of ['SnowPile', 'SnowParticles', 'Snowballs', 'Buddies', 'Festive', 'BuddyArt', 'FestiveArt'])
         deps[name].Paint = Paint;
+    // The logic modules draw through the art modules (injected, so the logic stays testable).
+    Buddies.Art = BuddyArt;
+    Festive.Art = FestiveArt;
 
     let _settings = null;
 
@@ -616,6 +619,22 @@ function define(deps) {
 
         start() {
             const settings = this._settings;
+            // Like the macOS app, most adjustments are per-launch (spec-panel-audio §1.1/1.2):
+            // only the sound switch, the display selection, the crew and the visit settings,
+            // the music playlist and the statistics survive an extension restart.
+            const persisted = ['enabled', 'sound-effects', 'monitors', 'buddy-visiting',
+                'buddy-visit-pace', 'buddies-enabled', 'buddy-counts', 'music-paths',
+                'stats-day', 'flakes-today', 'snowmen-built', 'plow-trips'];
+            for (const k of SnowCfg.KEYS) {
+                if (k.chrome || persisted.indexOf(k.key) !== -1)
+                    continue;
+                try {
+                    const v = settings.get_default_value(k.key);
+                    if (v)
+                        settings.set_value(k.key, v);
+                } catch (e) { /* a key missing from an older schema is not fatal */ }
+            }
+            this._snapshot = readSnapshot(settings);
             const reconfigure = () => this._reconfigure();
             settings.connectObject(
                 'changed::intensity', reconfigure,
@@ -625,6 +644,16 @@ function define(deps) {
                 'changed::snow-on-windows', reconfigure,
                 'changed::snowballs', reconfigure,
                 'changed::save-battery', reconfigure,
+                'changed::garlands', reconfigure,
+                'changed::garland-preset', reconfigure,
+                'changed::garland-twinkle', reconfigure,
+                'changed::trees', reconfigure,
+                'changed::tree-placement', reconfigure,
+                'changed::jingle', reconfigure,
+                'changed::santa-with-reindeer', reconfigure,
+                'changed::reindeer-interval', reconfigure,
+                'changed::auto-plow', reconfigure,
+                'changed::sweep-interval', reconfigure,
                 'changed::plow-style', () => this._plowStyleChanged(),
                 'changed::plow-speed', () => this._plowStyleChanged(),
                 'changed::plow-live-preview', () => this._plowStyleChanged(),
@@ -1030,6 +1059,7 @@ function define(deps) {
         _resetDailyCounters() {
             const today = GLib.DateTime.new_now_local().format('%Y-%m-%d');
             this._flakesToday = this._snapshot.statsDay === today ? this._snapshot.flakesToday : 0;
+            this._lastFlakesSum = 0;
             if (this._snapshot.statsDay !== today) {
                 this._settings.set_string('stats-day', today);
                 this._settings.set_int('flakes-today', 0);
@@ -1041,6 +1071,8 @@ function define(deps) {
                 this._snowmenBuilt++;
             else if (kind === 'plow')
                 this._plowTrips++;
+            // 'flakes' need no counting here: the scene's flakesToday moves with them and
+            // _flushStats reads the per-scene totals.
             this._statDirty = true;
         }
 
@@ -1051,9 +1083,18 @@ function define(deps) {
             this._statElapsed = 0;
             const settings = this._settings;
             let changed = false;
+            // Flakes: the scenes count what landed since their creation; add the delta of the
+            // sum (rebuilt scenes reset their count, so never subtract backwards).
+            let sum = 0;
+            this._eachView(view => { sum += view.scene.stats.flakesToday; });
+            if (sum !== this._lastFlakesSum) {
+                this._flakesToday += sum - this._lastFlakesSum;
+                this._lastFlakesSum = sum;
+            }
             if (this._flakesToday !== this._snapshot.flakesToday) {
                 this._snapshot.flakesToday = this._flakesToday;
                 settings.set_int('flakes-today', this._flakesToday);
+                settings.set_string('stats-day', GLib.DateTime.new_now_local().format('%Y-%m-%d'));
                 changed = true;
             }
             if (this._statDirty) {
@@ -1120,6 +1161,9 @@ function define(deps) {
                 return;
             }
             switch (command) {
+            case 'music':
+                // The music keys themselves changed; the audio object watches them directly.
+                break;
             case 'shake':
                 this._eachLive(scene => scene.festive.shakeItOff());
                 break;
@@ -1269,7 +1313,7 @@ function define(deps) {
                 if (!view.actor.visible)
                     return;
                 view.frame(dt);
-                this._flakesToday += view.scene.takeLandedFlakes();
+
                 if (!view.scene.fullscreen)
                     visitable++;
             });

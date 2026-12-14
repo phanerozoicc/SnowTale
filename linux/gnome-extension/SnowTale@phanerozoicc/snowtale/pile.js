@@ -115,7 +115,7 @@ var SnowPile = (function () {
      * caps grow into mounds where the snow reaches them.
      */
     Pile.prototype.add = function (c, amount) {
-        if (amount <= 0 || c < 0)
+        if (!(amount > 0) || !(c >= 0) || c >= this.n)
             return;
         for (let k = 0; k < FOOTPRINT.length; k++) {
             const off = FOOTPRINT[k][0];

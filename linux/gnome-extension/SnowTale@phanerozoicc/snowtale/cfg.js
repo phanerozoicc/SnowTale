@@ -28,7 +28,6 @@ var SnowCfg = (function () {
         {key: 'sway', type: 'i', def: 100},
         {key: 'fps', type: 'i', def: 60},
         {key: 'drift-depth', type: 'i', def: 24},
-        {key: 'sway', type: 'i', def: 100},
         {key: 'snow-on-windows', type: 'b', def: true},
         {key: 'snowballs', type: 'b', def: true},
         {key: 'save-battery', type: 'b', def: false},

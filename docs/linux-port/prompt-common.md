@@ -27,32 +27,37 @@ read your spec file COMPLETELY, including appendices, before writing code).
   mulberry32 — never Math.random (tests must be deterministic). Time ONLY via `scene.t` /
   `scene.dt` / dt passed to step() — never wall clock.
 
-## The scene API (snowtale/scene.js — read it; your module gets `scene` = a SnowScene.Scene)
+## The scene API — READ docs/linux-port/CONTRACT.md, section "The scene", it is the source of
+truth. Then read snowtale/scene.js. In short:
 
 - geometry: `scene.width`, `scene.height`; scene coords: x right, y up, origin bottom-left,
-  ground strip at the bottom (ground pile base y = 0).
-- `scene.t` (s, freezes in pause), `scene.dt`, `scene.frame`
-- `scene.rnd(a, b)`, `scene.chance(p)` — deterministic
-- `scene.settings` — the SnowCfg snapshot (see snowtale/cfg.js for every key)
-- `scene.ground` — the ground SnowPile; `scene.windows` — `[{id, rect, pile}]` TOPMOST FIRST,
-  rect {minX, minY, maxX, maxY} in scene coords, pile may be null
-- `scene.snowSurface(x, prevY, y)` -> {pile, col, y} | null — first snow surface crossed moving
-  down from prevY to y (window piles before the ground)
-- `scene.walkableSurfaces()` -> [{x0, x1, y, pile, fullscreenBlock}] — ground strip first, then
-  window ledges topmost-first (edges inset 3/10 px; fullscreenBlock = off-limits in fullscreen)
-- `scene.pilesUnder(x, y)` -> piles whose x-range covers x, ordered by distance below y
-- `scene.computeSurface(surface)` -> {minX, maxX, y, pile, oneSurface}
-- `scene.mouse` -> {x, y, inside, down, dx (frame's horizontal movement), t}
-- `scene.fullscreen` — a fullscreen window covers this monitor
-- `scene.belowSnowY(x)` — y under which the night-sky dimming starts
-- `scene.addSnowman()`, `scene.addPlowTrip()` — statistics
+  ground strip at the bottom (ground pile base y = 0). `scene.frame` = the monitor in shell
+  global coords (y down) — for neighbour math in the coordinator.
+- `scene.rand()`, `scene.rnd(a, b)`, `scene.pick(array)` — deterministic. NOTE: there is no
+  `scene.chance` — use `scene.rand() < p`.
+- `scene.t` (s, freezes in pause), `scene.dt`, `scene.settings` (SnowCfg snapshot, cfg.js).
+- `scene.ground` — the ground SnowPile; `scene.windows` — `[{id, rect, pile}]` FRONT TO BACK
+  (topmost first), rect {minX, minY, maxX, maxY} in scene coords, pile may be null.
+- `scene.piles()` — window piles front...back, then the ground.
+- `scene.landingSurface(x, fromY, toY)` — where balls/buddies land: the first pile whose BASE
+  line lies in the fall path. `scene.snowSurface(x, fromY, toY)` — the same for flakes/clumps:
+  the top of the snow in the column under x. `scene.surfaceUnder(x, y)` — pile under a point.
+- `scene.mouse` -> {x, y, dx, dy, down, downX, downY, inside}
+- `scene.fullscreen`, `scene.paused`
 - `scene.sound('santa'|'bells')` — already gated by sound-effects/jingle
-- `scene.particles` — clump/burst system: spawnClump(x, y, vx, vy, opts), splash(x, y, n, vx0, vx1, vy0, vy1),
-  poof(x, y, r, vx, opts), spawnBurst(x, y, hearts), spawnFirework(x, y)
-- `scene.balls` — snowball system (see contract), `scene.festive`/`scene.buddies` — the sibling
-  modules being written in parallel: code against CONTRACT.md only, never read their files,
-  guard every call with existence checks so tests pass with the harness stubs.
-- `scene.modules` — the module constructors: scene.modules.Pile.Pile etc.
+- `scene.addSnowman()`, `scene.addPlowTrip()` — statistics
+- `scene.particles`, `scene.balls`, `scene.buddies`, `scene.festive` — the sibling modules,
+  being written in parallel: code against CONTRACT.md only, never read their files, guard every
+  call with existence checks so tests pass with the harness stubs.
+- `scene.flakes` — the flake sim (has burst(n)); may be null in tests.
+- Input routing: `scene.press/drag/release` dispatch to buddies → balls → festive (first true
+  wins). Modules advertise pointer regions via `hitRegions(out)` pushing {x, y, w, h} (lower-left).
+
+IMPORTANT CORRECTION vs the first version of this file: `walkableSurfaces`, `pilesUnder`,
+`computeSurface`, `belowSnowY`, `scene.chance` DO NOT EXIST. Buddy walking strips come from the
+SPEC (buddies.md §3): the strip over a pile is computed from the pile itself
+(`pile.minX + inset` … `pile.minX + width − inset`, y = the snow surface or pile.topY per spec).
+If you already wrote code against the wrong names, fix it now.
 
 ## Paint (snowtale/paint.js — read it)
 
