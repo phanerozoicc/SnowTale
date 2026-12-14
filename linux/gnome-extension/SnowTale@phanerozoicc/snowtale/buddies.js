@@ -642,8 +642,7 @@ var Buddies = (function () {
             return;
         }
         // 4. Unwrapped: the box pops, a mini prize rises and wiggles, the buddy celebrates.
-        let style = s.rand() < 0.5 ? 0 : 1;    // fallback when the stub answers nothing
-        style = Math.floor(s.rnd(0, 3.999));
+        let style = Math.floor(s.rnd(0, 3.999));   // Int.random(in: 0...3), line 606
         if (festive.giftUnwrap) {
             const res = festive.giftUnwrap(g, b.x, b.y);
             if (res && res.style !== undefined)
@@ -1191,9 +1190,8 @@ var Buddies = (function () {
                 const atScreenEdge = b.x <= 34 || b.x >= s.width - 34;
                 if ((b.x <= surf.minX + 0.5 || b.x >= surf.maxX - 0.5) && atScreenEdge && s.rand() < 0.45) {
                     b.y = 84;
-                    b.wallClimbDir = 1;
                     this._attachWall(b, b.x < s.width * 0.5 ? -1 : 1);
-                    b.wallClimbDir = 1;
+                    b.wallClimbDir = 1;         // walking climbs start upwards (line 1442)
                     continue;
                 }
             }
@@ -1437,9 +1435,10 @@ var Buddies = (function () {
                 flip = Math.floor((t - b.carryStart) / 0.14) % 2 === 0 ? -1 : 1;
             cr.scale(b.dir * flip * scale, scale);
             const pose = this._pose(b);
-            if (alpha >= 1) {
+            if (alpha >= 1 || !cr.pushGroup) {
                 Art.draw(cr, b.kind, pose);
             } else {
+                // The fade needs a group so the whole body fades as one (not part over part).
                 cr.pushGroup();
                 Art.draw(cr, b.kind, pose);
                 cr.popGroupToSource();
@@ -1625,11 +1624,11 @@ var Buddies = (function () {
         let bestD = 0;
         for (let i = 0; i < counts.length; i++) {
             const d = counts[i] - targets[i];
-            if (over ? d > 0 && d >= bestD : d < 0 && d <= bestD) {
-                if (over ? d >= bestD && d > 0 : d <= bestD && d < 0) {
-                    bestD = d;
-                    best = i;
-                }
+            // over: the largest positive surplus; under: the largest deficit (most negative);
+            // exact ties go to the later index, like max(by:) keeping the last maximal element.
+            if (over ? (d > 0 && d >= bestD) : (d < 0 && d <= bestD)) {
+                bestD = d;
+                best = i;
             }
         }
         return best;
@@ -1704,6 +1703,14 @@ var Buddies = (function () {
         const have = this.scenes.map(sc =>
             sc.buddies && sc.buddies.countOfKind ? sc.buddies.countOfKind(kind) : 0);
         if (delta > 0) {
+            // AppDelegate.swift:1719 — 3 per kind and 14 in total are the hard limits.
+            if ((counts[kind] || 0) > COUNT_MAX)
+                return false;
+            let total = 0;
+            for (let i = 0; i < KINDS; i++)
+                total += counts[i] || 0;
+            if (total > TOTAL_MAX)
+                return false;
             const idx = this._furthest(have, targets, false);
             if (idx < 0)
                 return false;
