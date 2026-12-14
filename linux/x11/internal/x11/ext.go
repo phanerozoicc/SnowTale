@@ -152,8 +152,10 @@ func (c *Conn) ShapeQueryExtents(win uint32) (bounding Rect, clip Rect, err erro
 	if err != nil {
 		return
 	}
-	clip = Rect{int16(le.Uint16(rep[12:])), int16(le.Uint16(rep[14:])), le.Uint16(rep[16:]), le.Uint16(rep[18:])}
-	bounding = Rect{int16(le.Uint16(rep[20:])), int16(le.Uint16(rep[22:])), le.Uint16(rep[24:]), le.Uint16(rep[26:])}
+	// xShapeQueryExtentsReply: boundingShaped at 8, clipShaped at 9, then the
+	// bounding extents at 12 and the clip extents at 20.
+	bounding = Rect{int16(le.Uint16(rep[12:])), int16(le.Uint16(rep[14:])), le.Uint16(rep[16:]), le.Uint16(rep[18:])}
+	clip = Rect{int16(le.Uint16(rep[20:])), int16(le.Uint16(rep[22:])), le.Uint16(rep[24:]), le.Uint16(rep[26:])}
 	return
 }
 
@@ -170,7 +172,7 @@ func (c *Conn) ShapeGetRectangles(win uint32, kind byte) ([]Rect, error) {
 	if err != nil {
 		return nil, err
 	}
-	n := int(le.Uint16(rep[10:]))
+	n := int(le.Uint32(rep[8:])) // nrects is a CARD32
 	out := make([]Rect, n)
 	for i := range out {
 		off := 32 + 8*i
@@ -343,17 +345,22 @@ func (c *Conn) RandRGetOutputInfo(output, configTimestamp uint32) (*RROutput, er
 	if err != nil {
 		return nil, err
 	}
-	if rep[8] != RRStatusSuccess {
-		return nil, fmt.Errorf("RandR GetOutputInfo 失败（状态 %d）", rep[8])
+	if rep[1] != RRStatusSuccess {
+		return nil, fmt.Errorf("RandR GetOutputInfo 失败（状态 %d）", rep[1])
 	}
-	nCrtcs, nModes, nClones := int(le.Uint16(rep[30:])), int(le.Uint16(rep[32:])), int(le.Uint16(rep[36:]))
-	nameLen := int(le.Uint16(rep[38:]))
-	off := 40 + 4*(nCrtcs+nModes+nClones)
+	// xRRGetOutputInfoReply: status at 1; timestamp at 8, crtc at 12, mmWidth at 16,
+	// mmHeight at 20, connection at 24, subpixelOrder at 25, nCrtcs at 26, nModes at
+	// 28, nPreferred at 30, nClones at 32, nameLength at 34. The fixed part is 36
+	// bytes and is not padded: crtcs, modes, clones and the name follow at 36. The
+	// server always answers in this layout, whichever RandR version was negotiated.
+	nCrtcs, nModes, nClones := int(le.Uint16(rep[26:])), int(le.Uint16(rep[28:])), int(le.Uint16(rep[32:]))
+	nameLen := int(le.Uint16(rep[34:]))
+	off := 36 + 4*(nCrtcs+nModes+nClones)
 	o := &RROutput{
-		Crtc:       le.Uint32(rep[16:]),
-		MmWidth:    le.Uint32(rep[20:]),
-		MmHeight:   le.Uint32(rep[24:]),
-		Connection: rep[28],
+		Crtc:       le.Uint32(rep[12:]),
+		MmWidth:    le.Uint32(rep[16:]),
+		MmHeight:   le.Uint32(rep[20:]),
+		Connection: rep[24],
 	}
 	if off+nameLen <= len(rep) {
 		o.Name = string(rep[off : off+nameLen])
@@ -361,40 +368,21 @@ func (c *Conn) RandRGetOutputInfo(output, configTimestamp uint32) (*RROutput, er
 	return o, nil
 }
 
-// RandRIsPrimaryOutput reports whether an output carries RandR's PRIMARY
-// property (RandR ≥ 1.3; false otherwise).
-func (c *Conn) RandRIsPrimaryOutput(output uint32) bool {
+// RandRGetOutputPrimary returns the output RandR marks as the primary monitor
+// of a screen (RandR ≥ 1.3), or 0 when the server has none.
+func (c *Conn) RandRGetOutputPrimary(root uint32) (uint32, error) {
 	op, err := c.opcode("RANDR")
 	if err != nil {
-		return false
+		return 0, err
 	}
-	prop, err := c.InternAtom("PRIMARY")
-	if err != nil {
-		return false
-	}
-	r := extReq(op, 10, 5)
-	r.u32(4, output)
-	r.u32(8, prop)
-	r.u32(12, 0) // any type
-	r.u32(16, 0) // offset
-	r.u32(20, 1) // one 32-bit unit is plenty for a boolean
+	// xRRGetOutputPrimaryReq: the window; xRRGetOutputPrimaryReply: the output at 8.
+	r := extReq(op, 31, 1)
+	r.u32(4, root)
 	rep, err := c.roundTrip(r.bytes())
-	if err != nil || rep[8] != RRStatusSuccess {
-		return false
+	if err != nil {
+		return 0, err
 	}
-	format, n := rep[20], int(le.Uint32(rep[24:]))
-	if n == 0 || len(rep) <= 32 {
-		return false
-	}
-	switch format {
-	case 8:
-		return rep[32] != 0
-	case 16:
-		return le.Uint16(rep[32:]) != 0
-	case 32:
-		return le.Uint32(rep[32:]) != 0
-	}
-	return false
+	return le.Uint32(rep[8:]), nil
 }
 
 // RandRGetCrtcInfo describes one CRTC (scan-out: position and mode).
@@ -410,20 +398,23 @@ func (c *Conn) RandRGetCrtcInfo(crtc, configTimestamp uint32) (*RRCrtc, error) {
 	if err != nil {
 		return nil, err
 	}
-	if rep[8] != RRStatusSuccess {
-		return nil, fmt.Errorf("RandR GetCrtcInfo 失败（状态 %d）", rep[8])
+	if rep[1] != RRStatusSuccess {
+		return nil, fmt.Errorf("RandR GetCrtcInfo 失败（状态 %d）", rep[1])
 	}
-	nOut := int(le.Uint16(rep[30:]))
+	// xRRGetCrtcInfoReply: status at 1; timestamp at 8, x at 12, y at 14, width at
+	// 16, height at 18, mode at 20, rotation at 24, rotations at 26, nOutput at 28,
+	// nPossibleOutput at 30; the outputs follow at 32.
+	nOut := int(le.Uint16(rep[28:]))
 	cc := &RRCrtc{
-		X:      int16(le.Uint16(rep[16:])),
-		Y:      int16(le.Uint16(rep[18:])),
-		Width:  le.Uint16(rep[20:]),
-		Height: le.Uint16(rep[22:]),
-		Mode:   le.Uint32(rep[24:]),
+		X:      int16(le.Uint16(rep[12:])),
+		Y:      int16(le.Uint16(rep[14:])),
+		Width:  le.Uint16(rep[16:]),
+		Height: le.Uint16(rep[18:]),
+		Mode:   le.Uint32(rep[20:]),
 	}
 	cc.Outputs = make([]uint32, nOut)
 	for i := range cc.Outputs {
-		cc.Outputs[i] = le.Uint32(rep[34+4*i:])
+		cc.Outputs[i] = le.Uint32(rep[32+4*i:])
 	}
 	return cc, nil
 }
@@ -578,9 +569,10 @@ func (c *Conn) ShmCompletions() int { return int(atomic.LoadInt32(&c.shmDone)) }
 
 // ScreenSaver states.
 const (
-	SaverOff   byte = 0
-	SaverOn    byte = 1
-	SaverCycle byte = 2
+	SaverOff      byte = 0
+	SaverOn       byte = 1
+	SaverCycle    byte = 2
+	SaverDisabled byte = 3 // the server's screen saver is switched off (xset s off)
 )
 
 // SaverInfo is a ScreenSaver QueryInfo reply.
@@ -620,11 +612,13 @@ func (c *Conn) SaverQueryInfo(drawable uint32) (*SaverInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	// xScreenSaverQueryInfoReply: state at 1, window at 8, tilOrSince at 12, idle at
+	// 16, eventMask at 20, kind at 24.
 	return &SaverInfo{
-		State:            rep[8],
-		SaverWindow:      le.Uint32(rep[12:]),
-		MsUntilServer:    le.Uint32(rep[16:]),
-		MsSinceUserInput: le.Uint32(rep[20:]),
+		State:            rep[1],
+		SaverWindow:      le.Uint32(rep[8:]),
+		MsUntilServer:    le.Uint32(rep[12:]),
+		MsSinceUserInput: le.Uint32(rep[16:]),
 	}, nil
 }
 

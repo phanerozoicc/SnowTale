@@ -12,8 +12,8 @@ const System = imports.system;
 const cairo = imports.cairo;
 
 imports.searchPath.unshift(GLib.path_get_dirname(System.programInvocationName) + '/..');
-const SnowSim = imports['SnowTale@phanerozoicc'].simulation.SnowSim;
-const SnowRender = imports['SnowTale@phanerozoicc'].renderer.SnowRender;
+const SnowSim = imports['SnowTale@phanerozoicc'].snowtale.simulation.SnowSim;
+const SnowRender = imports['SnowTale@phanerozoicc'].snowtale.renderer.SnowRender;
 
 const out = ARGV[0];
 if (!out) {

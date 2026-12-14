@@ -6,6 +6,8 @@
 #   ./install.sh --skip-build   不重新构建（使用 _build/ 里已有的 zip）
 #   ./install.sh --uninstall    禁用并删除扩展
 #
+# 装的是当前 GNOME Shell 那一代的构建：42 用 _build/SnowTale@phanerozoicc-gnome42.zip，
+# 45 及以后用 _build/SnowTale@phanerozoicc.zip。
 # Wayland 下安装或升级后需要注销并重新登录，扩展才会被 GNOME Shell 加载。
 
 set -euo pipefail
@@ -13,7 +15,6 @@ set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
 UUID="SnowTale@phanerozoicc"
-ZIP="_build/${UUID}.zip"
 EXT_DIR="${HOME:?}/.local/share/gnome-shell/extensions/${UUID}"
 
 ENABLE=1
@@ -56,6 +57,16 @@ need make "make"
 need zip "zip"
 need glib-compile-schemas "libglib2.0-bin"
 need msgfmt "gettext"
+need gnome-shell "gnome-shell"
+
+# GNOME Shell 45 and later load extensions as ES modules; 42 (44 at most) as classic ones.
+major="$(gnome-shell --version 2>/dev/null | sed -nE 's/^GNOME Shell ([0-9]+).*/\1/p')"
+if [ -n "$major" ] && [ "$major" -lt 45 ]; then
+    GENERATION="gnome42"
+else
+    GENERATION=""
+fi
+ZIP="_build/${UUID}${GENERATION:+-$GENERATION}.zip"
 
 if [ "$BUILD" = 1 ]; then
     make zip
@@ -65,8 +76,13 @@ elif [ ! -f "$ZIP" ]; then
 fi
 
 need gnome-extensions "gnome-shell"
-gnome-extensions install --force "$ZIP"
-echo "已安装到 $EXT_DIR"
+# gnome-extensions install 只认文件名是 <uuid>.zip 的包。
+INSTALL_ZIP="$(mktemp -d "${TMPDIR:-/tmp}/snowtale-install.XXXXXX")/${UUID}.zip"
+trap 'rm -rf -- "$(dirname "$INSTALL_ZIP")"' EXIT
+cp "$ZIP" "$INSTALL_ZIP"
+gnome-extensions install --force "$INSTALL_ZIP"
+rm -rf -- "$(dirname "$INSTALL_ZIP")"
+echo "已安装到 $EXT_DIR（GNOME Shell $(gnome-shell --version 2>/dev/null | sed -E 's/^GNOME Shell //') 的构建）"
 
 if [ "$ENABLE" = 1 ]; then
     # 在 Wayland 会话里，新安装的扩展要重新登录后才被 Shell 认识，所以启用失败不算错误。

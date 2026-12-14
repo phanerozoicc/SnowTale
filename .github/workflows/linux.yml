@@ -1,6 +1,7 @@
 # Linux 安装包（Ubuntu 22.04）：.deb（amd64 / arm64，X11 程序 + 系统级 GNOME 扩展）和 GNOME 扩展的 zip。
 #
-#   推送 main、提 PR、手动运行：单元测试 + 构建 + 在干净的 Ubuntu 22.04 容器里装上试运行，
+#   推送 main、提 PR、手动运行：单元测试 + 构建 + 在干净的 Ubuntu 22.04 容器里装上试运行 +
+#   在 Ubuntu 24.04 的 GNOME Shell 46 里加载扩展（无窗口，不占桌面），
 #   产物作为 artifact 上传（这次运行的页面最下方 Artifacts）。
 #   被 release.yml 调用（推送 v* 标签）：同样的构建，产物交给 Release。
 #   手动运行时勾选 full：再跑一遍完整的画面验证（GNOME Shell 和 Xvfb 里的截图检查，
@@ -59,15 +60,18 @@ jobs:
         working-directory: linux/gnome-extension
         run: make check
 
-      - name: 构建 .deb 和扩展 zip
+      - name: 构建 .deb 和两个 GNOME 扩展 zip
         run: bash linux/scripts/build-deb.sh dist
 
       - name: zip 里的翻译是完整的
         working-directory: linux/gnome-extension
         run: |
-          rm -rf /tmp/zip && mkdir /tmp/zip
-          unzip -q ../../dist/SnowTale@phanerozoicc.zip -d /tmp/zip
-          gjs tests/check-translations.js /tmp/zip/SnowTale@phanerozoicc po/zh_CN.po
+          for zip in ../../dist/SnowTale@phanerozoicc*.zip; do
+            rm -rf /tmp/zip && mkdir /tmp/zip
+            unzip -q "$zip" -d /tmp/zip
+            echo "== $zip"
+            gjs tests/check-translations.js /tmp/zip/SnowTale@phanerozoicc po/zh_CN.po
+          done
 
       - name: 在干净的 Ubuntu 22.04 里装上 amd64 包并试运行，再卸载
         run: |
@@ -77,7 +81,31 @@ jobs:
               apt-get install -y -qq file xvfb x11-utils /dist/snowtale_*_amd64.deb >/dev/null
               dpkg -s snowtale | grep -E "^(Status|Version|Architecture):"
               EXT=/usr/share/gnome-shell/extensions/SnowTale@phanerozoicc
+              BUILDS=/usr/share/snowtale/gnome-extension
+              # The package carries the extension twice (classic modules for GNOME Shell 42, ES
+              # modules for 45 and later); the system-wide extension directory is a link to the
+              # build for the installed GNOME Shell, chosen by postinst. Without GNOME Shell
+              # installed (this container until the next step) that is the one for 45 and later.
+              test "$(readlink "$EXT")" = "../../snowtale/gnome-extension/gnome45/SnowTale@phanerozoicc" \
+                  || { echo "unexpected link: $(readlink "$EXT")"; exit 1; }
               test -f "$EXT/extension.js" && test -f "$EXT/schemas/gschemas.compiled"
+              test -f "$EXT/importer.js"
+              test -f "$BUILDS/gnome42/SnowTale@phanerozoicc/extension.js" \
+                  -a -f "$BUILDS/gnome45/SnowTale@phanerozoicc/importer.js" \
+                  -a ! -e "$BUILDS/gnome42/SnowTale@phanerozoicc/importer.js" \
+                  -a ! -e "$BUILDS/gnome42/SnowTale@phanerozoicc/esm"
+              # The shared code is in both builds, and it is the same.
+              diff -r "$BUILDS/gnome42/SnowTale@phanerozoicc/snowtale" "$BUILDS/gnome45/SnowTale@phanerozoicc/snowtale"
+              # With a GNOME Shell 42 on the machine, postinst names the classic build instead.
+              printf '#!/bin/sh\necho "GNOME Shell 42.9"\n' > /usr/local/bin/gnome-shell
+              chmod +x /usr/local/bin/gnome-shell
+              dpkg-reconfigure snowtale
+              test "$(readlink "$EXT")" = "../../snowtale/gnome-extension/gnome42/SnowTale@phanerozoicc" \
+                  || { echo "unexpected link with GNOME Shell 42: $(readlink "$EXT")"; exit 1; }
+              printf '#!/bin/sh\necho "GNOME Shell 46.0"\n' > /usr/local/bin/gnome-shell
+              dpkg-reconfigure snowtale
+              test "$(readlink "$EXT")" = "../../snowtale/gnome-extension/gnome45/SnowTale@phanerozoicc"
+              echo "系统级扩展目录 -> $(readlink "$EXT")"
               file /usr/bin/snowtale
               snowtale --version
 
@@ -96,7 +124,8 @@ jobs:
               apt-get remove -y -qq snowtale >/dev/null
               # 不能查 command -v：shell 在同一个进程里执行过 snowtale 之后会把它记在
               # 命令哈希表里，文件没了也照样命中。查文件本体。
-              test ! -e /usr/bin/snowtale && test ! -e "$EXT" && echo "卸载干净"
+              test ! -e /usr/bin/snowtale && test ! -e "$EXT" && test ! -e /usr/share/snowtale \
+                  && echo "卸载干净"
           '
 
       - name: 检查 arm64 包（这台机器装不了，只看内容和架构）
@@ -120,6 +149,22 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 14
+
+  # The build for GNOME Shell 45 and later (ES modules) in a real shell: this machine's own,
+  # headless with two virtual monitors (nothing on a desktop, no GPU needed).
+  gnome45:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 工具（GNOME Shell 46、gjs、构建和检查用的工具）
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gnome-shell gjs make libglib2.0-bin gettext zip unzip dbus python3
+
+      - name: 在无窗口的 GNOME Shell 里加载扩展并检查画面
+        run: linux/gnome-extension/scripts/verify-headless.sh
 
   verify:
     if: github.event_name == 'workflow_dispatch' && inputs.full

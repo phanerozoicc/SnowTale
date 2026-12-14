@@ -1,10 +1,10 @@
-// SnowTale — preferences of the GNOME Shell extension.
+// SnowTale — the contents of the preferences window: switches, sliders and the monitor
+// check boxes, bound to the extension's settings.
 //
-// GNOME Shell 42 runs this file inside its own preferences process, which is GTK 4 +
-// libadwaita 1 ("gnome-extensions prefs <uuid>" / org.gnome.Shell.Extensions). A GTK 3
-// preferences widget cannot be loaded there, so this file uses Gtk 4 and Adw.
-//
-// Classic GJS module (no ESM `import`).
+// A classic GJS module that imports nothing from the shell. The entry file of each GNOME
+// Shell generation (legacy/prefs.js for 42, esm/prefs.js for 45 and later) calls fill() with
+// the window, the settings object, the translation function and the monitor selection
+// logic. It runs in the shell's own preferences process: GTK 4 + libadwaita 1.
 
 'use strict';
 
@@ -12,32 +12,14 @@ imports.gi.versions.Gdk = '4.0';
 imports.gi.versions.Gtk = '4.0';
 imports.gi.versions.Adw = '1';
 
-const { Gdk, Gio, Gtk, Adw } = imports.gi;
-const ExtensionUtils = imports.misc.extensionUtils;
-const Gettext = imports.gettext;
+const {Gdk, Gio, Gtk, Adw} = imports.gi;
 
-const Me = ExtensionUtils.getCurrentExtension();
-const MonitorSel = Me.imports.monitorsel.MonitorSel;
+let _ = null;            // translate a string
+let MonitorSel = null;   // snowtale/monitorsel.js
 
-const DOMAIN = Me.metadata['gettext-domain'];
+// The button at the bottom resets these.
 const RESETTABLE_KEYS = ['intensity', 'flake-scale', 'wind', 'sway', 'fps', 'monitors',
     'over-fullscreen', 'show-indicator'];
-
-let _settings = null;
-
-function _(s) {
-    return Gettext.dgettext(DOMAIN, s);
-}
-
-function getSettings() {
-    if (_settings === null)
-        _settings = ExtensionUtils.getSettings();
-    return _settings;
-}
-
-function init() {
-    ExtensionUtils.initTranslations(DOMAIN);
-}
 
 // ----- value formatting --------------------------------------------------------------
 
@@ -86,6 +68,25 @@ function addScale(group, state, settingsObj, key, title, subtitle, min, max, for
         valign: Gtk.Align.CENTER,
         width_request: 260,
     });
+    // A slider spans the whole row. The mouse wheel over it scrolls the page, as over any
+    // other row: GTK would change the setting by one page increment per tick instead, so
+    // scrolling down past the sliders would silently change them. The value is changed by
+    // dragging the slider or with the arrow keys.
+    const scroll = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.BOTH_AXES);
+    scroll.set_propagation_phase(Gtk.PropagationPhase.CAPTURE);
+    const scrollId = scroll.connect('scroll', (controller, dx, dy) => {
+        const scrolled = scale.get_ancestor(Gtk.ScrolledWindow);
+        if (scrolled === null)
+            return false;
+        const vertical = scrolled.get_vadjustment();
+        // One wheel tick moves the page as far as GTK's own scrolling does; a touchpad
+        // sends many small smooth steps instead.
+        const step = controller.get_unit() === Gdk.ScrollUnit.SMOOTH ? 60 : 20;
+        vertical.set_value(vertical.value + dy * step);
+        return true;
+    });
+    scale.add_controller(scroll);
+
     scale.set_format_value_func((s, value) => format(value));
 
     const valueChangedId = scale.connect('value-changed', () => {
@@ -95,6 +96,7 @@ function addScale(group, state, settingsObj, key, title, subtitle, min, max, for
     });
     state.cleanup.push(() => {
         scale.disconnect(valueChangedId);
+        scroll.disconnect(scrollId);
         scale.clear_format_value_func();
     });
     state.sync.push(() => {
@@ -185,8 +187,9 @@ function rebuildMonitors(group, state, settingsObj) {
 
 // ----- entry point -----------------------------------------------------------------------
 
-function fillPreferencesWindow(window) {
-    const settingsObj = getSettings();
+function fill(window, deps) {
+    ({_, MonitorSel} = deps);
+    const settingsObj = deps.settings;
     const state = {
         syncing: false,
         monitorRows: [],

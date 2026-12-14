@@ -4,7 +4,8 @@
 //
 // Needs only gjs (no GNOME Shell, no display): the snow simulation (simulation.js), the
 // monitor selection (monitorsel.js), the cairo renderer (renderer.js), plus sanity checks of
-// the extension's files (classic-script syntax, metadata, schema, translations, silence).
+// the extension's files (the shared modules stay classic scripts, one entry file per GNOME
+// Shell generation, metadata, schema, translations, silence).
 // The exit status is 0 when every test passes and 1 otherwise.
 
 'use strict';
@@ -26,9 +27,9 @@ try {
     System.exit(1);
 }
 
-const SnowSim = Mod.simulation.SnowSim;
-const MonitorSel = Mod.monitorsel.MonitorSel;
-const SnowRender = Mod.renderer.SnowRender;
+const SnowSim = Mod.snowtale.simulation.SnowSim;
+const MonitorSel = Mod.snowtale.monitorsel.MonitorSel;
+const SnowRender = Mod.snowtale.renderer.SnowRender;
 const cairo = imports.cairo;
 let Gdk = null;
 try {
@@ -777,33 +778,86 @@ testWithGdk('renderer is fast enough for 60 fps (informational timing)', () => {
 
 // ----- extension files -----------------------------------------------------------------
 
-const SOURCE_FILES = ['extension.js', 'prefs.js', 'simulation.js', 'renderer.js', 'monitorsel.js'];
+// Everything except the entry files is shared by both GNOME Shell generations and is a
+// classic GJS module: no `import` / `export` (the classic loader of GNOME Shell 42 could
+// not read that), and nothing from the shell is imported — the entry file hands it in.
+const SHARED_FILES = ['core.js', 'prefsUI.js', 'simulation.js', 'renderer.js', 'monitorsel.js'];
+const CLASSIC_FILES = ['legacy/extension.js', 'legacy/prefs.js'];
+const TRANSLATED_FILES = ['snowtale/core.js', 'snowtale/prefsUI.js'];
 
-SOURCE_FILES.forEach(file => {
-    test(`${file} parses as a classic GJS script`, () => {
-        const source = readSource(`${UUID}/${file}`);
-        ok(!/^\s*import\s/m.test(source), 'no ESM import (GNOME 42 cannot load it)');
+SHARED_FILES.forEach(file => {
+    test(`snowtale/${file} is a classic GJS module without imports of its own`, () => {
+        const source = readSource(`${UUID}/snowtale/${file}`);
+        ok(!/^\s*(?:import|export)\s/m.test(source), 'no import or export statement');
+        ok(!/imports\.(?!gi\b|cairo\b)[a-z]/.test(source), 'nothing is imported from the shell or from here');
         new Function(source);
     });
 });
 
-test('extension.js and prefs.js use the classic GNOME 42 APIs', () => {
-    const extension = readSource(`${UUID}/extension.js`);
-    const prefs = readSource(`${UUID}/prefs.js`);
+CLASSIC_FILES.forEach(file => {
+    test(`${file} parses as a classic GJS script`, () => {
+        const source = readSource(`${UUID}/${file}`);
+        ok(!/^\s*(?:import|export)\s/m.test(source), 'no ESM import or export (GNOME 42 cannot load it)');
+        new Function(source);
+    });
+});
+
+['extension.js', 'prefs.js', 'importer.js'].forEach(file => {
+    test(`esm/${file} is an ES module`, () => {
+        const source = readSource(`${UUID}/esm/${file}`);
+        ok(/^\s*import\s/m.test(source) || file === 'importer.js', 'imports with ESM syntax');
+        ok(!/imports\.(?!gi\b|cairo\b|snowtale\b|searchPath\b)[a-z]/.test(source), 'nothing is loaded the classic way from the shell');
+        ok(!/^\s*function init\(/m.test(source), 'no classic init()');
+    });
+});
+
+test('the shared code is what both entry files run, and it uses the layout manager', () => {
+    const core = readSource(`${UUID}/snowtale/core.js`);
+    ok(/Clutter\.Canvas/.test(core) && /St\.DrawingArea/.test(core) &&
+        /get_surface_size\(\)/.test(core), 'draws with a Clutter.Canvas, or an St.DrawingArea since GNOME Shell 46');
+    ok(/layoutManager/.test(core), 'layout manager');
+    ok(/monitors-changed/.test(core), 'rebuilds on monitors-changed');
+    ok(/affectsInputRegion:\s*false/.test(core), 'does not take input');
+    ['legacy/extension.js', 'esm/extension.js'].forEach(file => {
+        const entry = readSource(`${UUID}/${file}`);
+        ok(/snowtale/.test(entry) && /core\.define\(/.test(entry) && /createExtension\(\)/.test(entry),
+            `${file} defines the shared code and creates the extension from it`);
+    });
+    ['legacy/prefs.js', 'esm/prefs.js'].forEach(file => {
+        ok(/prefsUI\.fill\(/.test(readSource(`${UUID}/${file}`)), `${file} fills the window with the shared code`);
+    });
+});
+
+test('legacy/ is the entry for GNOME Shell 42 (classic module)', () => {
+    const extension = readSource(`${UUID}/legacy/extension.js`);
+    const prefs = readSource(`${UUID}/legacy/prefs.js`);
     ok(/imports\.misc\.extensionUtils/.test(extension), 'imports.misc.extensionUtils');
-    ok(/initTranslations\(/.test(extension), 'initTranslations()');
-    ok(/getSettings\(/.test(extension), 'getSettings()');
-    ok(/Clutter\.Canvas/.test(extension), 'Clutter.Canvas');
-    ok(/layoutManager/.test(extension), 'layout manager');
-    ok(/monitors-changed/.test(extension), 'rebuilds on monitors-changed');
-    ok(/affectsInputRegion:\s*false/.test(extension), 'does not take input');
+    ok(/ExtensionUtils\.initTranslations\(/.test(extension), 'initTranslations()');
+    ok(/ExtensionUtils\.getSettings\(/.test(extension), 'getSettings()');
+    ok(/imports\.ui\.main/.test(extension), 'the shell modules as classic imports');
+    ok(/^function init\(\) \{/m.test(extension), 'init() hands the extension to the shell');
     ok(/ExtensionUtils\.initTranslations\(/.test(prefs), 'prefs: initTranslations()');
-    ok(/fillPreferencesWindow/.test(prefs), 'prefs: fillPreferencesWindow()');
-    ok(/imports\.gi\.versions\.Gtk = '4\.0'/.test(prefs), 'prefs: GTK 4 (the shell 42 prefs process)');
+    ok(/function fillPreferencesWindow\(/.test(prefs), 'prefs: fillPreferencesWindow()');
+});
+
+test('esm/ is the entry for GNOME Shell 45+ (ES modules)', () => {
+    const extension = readSource(`${UUID}/esm/extension.js`);
+    const prefs = readSource(`${UUID}/esm/prefs.js`);
+    ok(/export default class \w+ extends Extension \{/.test(extension), 'exports the Extension class');
+    ['extensions/extension.js', 'ui/main.js', 'ui/panelMenu.js', 'ui/popupMenu.js'].forEach(m =>
+        ok(extension.includes(`resource:///org/gnome/shell/${m}'`), `imports ${m}`));
+    ok(/this\.getSettings\(\)/.test(extension) && /this\.openPreferences\(\)/.test(extension),
+        'settings and preferences through the Extension base class');
+    ok(/export default class \w+ extends ExtensionPreferences \{/.test(prefs), 'prefs: exports the ExtensionPreferences class');
+    ok(prefs.includes("resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js'"), 'prefs: base class of the preferences process');
+    ok(/this\.getSettings\(\)/.test(prefs), 'prefs: settings through the base class');
+    const importer = readSource(`${UUID}/esm/importer.js`);
+    ok(/imports\.searchPath = \[directory\.get_path\(\)\]/.test(importer) && /imports\.searchPath = searchPath;/.test(importer),
+            'the scoped importer leaves the global search path alone');
 });
 
 test('SnowTale is silent: no sound or music anywhere', () => {
-    SOURCE_FILES.forEach(file => {
+    [...SHARED_FILES.map(f => `snowtale/${f}`), ...CLASSIC_FILES, 'esm/extension.js', 'esm/prefs.js'].forEach(file => {
         const source = readSource(`${UUID}/${file}`);
         ok(!/GstAudio|Gst\.|GSound|Gs\.|canberra|libcanberra|play_sound|Audio|audio|PulseAudio|\.mp3|\.wav|\.ogg/.test(source),
             `${file} has no audio`);
@@ -814,20 +868,26 @@ test('SnowTale is silent: no sound or music anywhere', () => {
     ok(/SnowTale is always silent/.test(readSource(schemaFile)), 'the schema documents the silence');
 });
 
-test('metadata.json is valid for GNOME Shell 42', () => {
-    const meta = JSON.parse(readSource(`${UUID}/metadata.json`));
-    eq(meta.uuid, UUID, 'uuid equals the directory name');
-    eq(typeof meta.name, 'string');
-    ok(meta.name.length > 0);
-    eq(typeof meta.description, 'string');
-    ok(meta.description.length > 0);
-    ok(Array.isArray(meta['shell-version']) && meta['shell-version'].length > 0, 'shell-version');
-    ok(meta['shell-version'].includes('42'), 'targets GNOME Shell 42');
-    eq(typeof meta.version, 'number');
-    ok(Number.isInteger(meta.version));
-    ok(Number.isFinite(meta.version));
-    readSource(`${UUID}/icons/snowflake-symbolic.svg`);
+// One metadata.json per generation: only the shells each build was loaded in are listed
+// (42 in the Ubuntu 22.04 container of scripts/verify-in-docker.sh, 46 on a real desktop).
+[['legacy', '42'], ['esm', '45,46']].forEach(([build, versions]) => {
+    test(`${build}/metadata.json is valid and targets GNOME Shell ${versions}`, () => {
+        const meta = JSON.parse(readSource(`${UUID}/${build}/metadata.json`));
+        eq(meta.uuid, UUID, 'uuid equals the directory name');
+        eq(typeof meta.name, 'string');
+        ok(meta.name.length > 0);
+        eq(typeof meta.description, 'string');
+        ok(meta.description.length > 0);
+        ok(Array.isArray(meta['shell-version']) && meta['shell-version'].length > 0, 'shell-version');
+        eq(meta['shell-version'].join(','), versions, `targets GNOME Shell ${versions}`);
+        eq(meta['gettext-domain'], 'snowtale-gnome', 'gettext-domain');
+        eq(meta['settings-schema'], 'org.gnome.shell.extensions.snowtale', 'settings-schema');
+        eq(typeof meta.version, 'number');
+        ok(Number.isInteger(meta.version));
+        ok(Number.isFinite(meta.version));
+    });
 });
+readSource(`${UUID}/icons/snowflake-symbolic.svg`);
 
 test('settings schema matches the keys the extension uses', () => {
     const schema = readSource(`${UUID}/schemas/org.gnome.shell.extensions.snowtale.gschema.xml`);
@@ -842,12 +902,11 @@ test('settings schema matches the keys the extension uses', () => {
         'over-fullscreen', 'show-indicator'];
     expected.forEach(key => ok(keys.has(key), `key ${key}`));
     eq(keys.size, expected.length, 'no unexpected keys');
-    const extension = readSource(`${UUID}/extension.js`);
-    const prefs = readSource(`${UUID}/prefs.js`);
+    const sources = TRANSLATED_FILES.map(file => readSource(`${UUID}/${file}`));
     const used = new Set();
     const useRe = /get_(?:int|boolean|string)\('([a-z-]+)'\)|set_(?:int|boolean|string)\('([a-z-]+)'|bind\('([a-z-]+)'/g;
     let u;
-    for (const source of [extension, prefs]) {
+    for (const source of sources) {
         useRe.lastIndex = 0;
         while ((u = useRe.exec(source)) !== null)
             used.add(u[1] || u[2] || u[3]);
@@ -868,7 +927,7 @@ test('zh_CN translations cover every translatable string', () => {
         translations.set(m[1], m[2]);
     }
     const used = new Set();
-    ['extension.js', 'prefs.js'].forEach(file => {
+    TRANSLATED_FILES.forEach(file => {
         const source = readSource(`${UUID}/${file}`);
         const literalRe = /_\('((?:[^'\\]|\\.)*)'\)/g;
         let q;

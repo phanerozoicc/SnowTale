@@ -3,7 +3,7 @@
 ![macOS](https://img.shields.io/badge/macOS-13.0%2B-blue?logo=apple)
 ![Architecture](https://img.shields.io/badge/Arch-Universal%20(Apple%20Silicon%20%2B%20Intel)-brightgreen)
 ![Tech](https://img.shields.io/badge/Built%20With-Swift%20%2B%20SpriteKit-orange?logo=swift)
-![Linux](https://img.shields.io/badge/Linux-Ubuntu%2022.04-yellowgreen?logo=linux)
+![Linux](https://img.shields.io/badge/Linux-Ubuntu%2022.04%20%7C%2024.04-yellowgreen?logo=linux)
 ![License](https://img.shields.io/badge/License-MIT-lightgrey)
 ![macOS 构建](https://github.com/phanerozoicc/SnowTale/actions/workflows/macos.yml/badge.svg)
 ![Linux 构建](https://github.com/phanerozoicc/SnowTale/actions/workflows/linux.yml/badge.svg)
@@ -12,13 +12,13 @@
 
 无需复杂配置——雪花在所有应用与全屏窗口上方轻盈飘落、在窗口顶部与程序坞（Dock）上缓缓堆积；你可以用手滚雪球、堆雪人、抛甩可爱的圣诞桌面伙伴，看圣诞老人乘驯鹿雪橇飞过夜空撒下礼物，再看 4 款不同涂装的铲雪车驶过屏幕将积雪与悬崖边缘清理干净。
 
-本仓库是 [zeyu-snowtale/SnowTale](https://github.com/zeyu-snowtale/SnowTale) 的 fork，在上游基础上增加了 **macOS 多显示器支持**（可选择在哪些显示器上下雪）并新增 **Linux 版（Ubuntu 22.04）**。Linux 版的安装与使用见 [linux/README.md](linux/README.md)。
+本仓库是 [zeyu-snowtale/SnowTale](https://github.com/zeyu-snowtale/SnowTale) 的 fork，在上游基础上增加了 **macOS 多显示器支持**（可选择在哪些显示器上下雪）并新增 **Linux 版（Ubuntu 22.04 / 24.04）**。Linux 版的安装与使用见 [linux/README.md](linux/README.md)。
 
 ---
 
 ## ⚠️ 测试说明
 
-安装包由 GitHub Actions 从源码构建（`.github/workflows/`），不依赖某台个人电脑：macOS 版在 GitHub 的 macOS 26 runner 上构建并跑多显示器冒烟测试，Linux 版在 Ubuntu 22.04 的容器里验证。
+安装包由 GitHub Actions 从源码构建（`.github/workflows/`），不依赖某台个人电脑：macOS 版在 GitHub 的 macOS 26 runner 上构建并跑多显示器冒烟测试，Linux 版在 Ubuntu 22.04 的容器里验证，并在 Ubuntu 24.04 的 GNOME Shell 46 里加载扩展检查。
 
 多显示器支持另在 macOS 27.2（Apple Silicon，内置显示器 + 外接显示器）上测试。Linux 版只在 Ubuntu 22.04 的容器里测试过（GNOME Shell 42.9、Xvfb），**还没有在真实机器上运行过**；其他机型 / 系统版本未经过测试。
 
@@ -151,11 +151,11 @@ zsh build.sh
 │       └── overlay-windows.swift # 列出显示器与覆盖窗口的小探针
 ├── docs/
 │   └── HANDOFF.md               # 交接与开发计划：现在在哪、没做完的事、怎么验证
-├── linux/                       # Linux 版（Ubuntu 22.04）
+├── linux/                       # Linux 版（Ubuntu 22.04 / 24.04）
 │   ├── README.md
 │   ├── scripts/build-deb.sh     # 构建 .deb 安装包
 │   ├── x11/                     # X11 版：Go 编写的独立应用
-│   └── gnome-extension/         # GNOME 42 Shell 扩展（Wayland / Xorg）
+│   └── gnome-extension/         # GNOME Shell 扩展（42、45+；Wayland / Xorg）
 ├── bin/cli.js                   # Node CLI 启动与缓存编译入口
 ├── build.sh                     # 源码快速编译运行脚本
 ├── make-app.sh                  # Universal (arm64 + x86_64, macOS 13.0+) .app 构建脚本

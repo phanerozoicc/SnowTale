@@ -21,7 +21,7 @@ import (
 )
 
 // Version of the X11 edition.
-const Version = "1.7.0"
+const Version = "1.7.1"
 
 // Program is the name used in messages.
 const Program = "snowtale"

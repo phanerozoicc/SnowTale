@@ -1,0 +1,25 @@
+# Image used ONLY to try linux/gnome-extension/scripts/verify-headless.sh in a container: an
+# Ubuntu 24.04 with its GNOME Shell 46, as the Linux workflow of GitHub Actions uses. Nothing of
+# this is needed to build, install or run the extension itself.
+#
+#   docker build -t snowtale-gnome-headless:24.04 -f scripts/Dockerfile.headless scripts
+#   docker run --rm --cpus=4 -v "$PWD/../..:/src:ro" snowtale-gnome-headless:24.04 bash -c '
+#       sudo mkdir -p /run/dbus && sudo dbus-daemon --system --fork
+#       cp -r /src /tmp/st && cd /tmp/st/linux/gnome-extension && scripts/verify-headless.sh --out /tmp/out'
+#
+# A container has no system bus; the shell needs one to start (a CI runner has systemd's). The
+# images carry no screenshots out: add -v "$PWD:/out" and use --out /out to keep them.
+# Without a GPU the shell renders in software (llvmpipe), as on a CI runner; the headless shell
+# then burns a core while something animates, so give the container a CPU limit (--cpus=4).
+FROM ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 TZ=UTC
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        gnome-shell gjs make libglib2.0-bin gettext zip unzip file dbus python3 \
+        libgl1-mesa-dri libegl-mesa0 mesa-utils \
+        adwaita-icon-theme fonts-dejavu-core sudo \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd -m -u 1001 -s /bin/bash tester \
+    && echo 'tester ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/tester
+USER tester
+WORKDIR /home/tester
+CMD ["sleep", "infinity"]

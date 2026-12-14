@@ -81,8 +81,10 @@ func TestLiveWindow(t *testing.T) {
 	for _, e := range errs {
 		t.Errorf("async error: %s", e)
 	}
-	if kids, err := c.QueryTree(root); err != nil || len(kids) != 1 || kids[0] != win {
-		t.Errorf("root children after CreateWindow = % x, %v; want [%#x]", kids, err, win)
+	// A new window is on top of the stack: the last of the root's children. (On a
+	// desktop the root has every other window as a child; only a bare Xvfb has none.)
+	if kids, err := c.QueryTree(root); err != nil || len(kids) == 0 || kids[len(kids)-1] != win {
+		t.Errorf("top of the root's children after CreateWindow = % x, %v; want [%#x] last", kids, err, win)
 	}
 	if wm, err := c.InternAtom("WM_NAME"); err != nil || wm != 0x27 {
 		t.Errorf("InternAtom(WM_NAME) = %#x, %v; want 0x27", wm, err)
@@ -136,4 +138,86 @@ func TestLiveWindow(t *testing.T) {
 	c.FreePixmap(pid)
 	c.ShmDetach(seg)
 	m.Destroy()
+}
+
+// TestLiveShapeReaders reads a bounding shape back from a live server (set
+// SNOWTALE_LIVE_X to run): the extents and the rectangles must be what was set.
+func TestLiveShapeReaders(t *testing.T) {
+	addr := os.Getenv("SNOWTALE_LIVE_X")
+	if addr == "" {
+		t.Skip("set SNOWTALE_LIVE_X to a display name to run")
+	}
+	c, err := Connect(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	scr := &c.Setup.Screens[0]
+	// Override-redirect, so that no window manager moves it.
+	v := &Values{}
+	v.Set(CWBackPixel, 0x101010)
+	v.Set(CWOverrideRedirect, 1)
+	win, err := c.NewID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const w, h = 300, 200
+	if err := c.CreateWindow(win, scr.Root, scr.RootDepth, 0, 0, w, h, 0, ClassInputOutput, 0, v); err != nil {
+		t.Fatal(err)
+	}
+	defer c.DestroyWindow(win)
+	rects := []Rect{{X: 0, Y: 0, Width: 100, Height: 50}, {X: 0, Y: 100, Width: 100, Height: 50}}
+	if err := c.ShapeRectangles(win, ShapeBounding, ShapeSet, 0, 0, rects, ShapeUnsorted); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	bounding, clip, err := c.ShapeQueryExtents(win)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (Rect{X: 0, Y: 0, Width: 100, Height: 150}); bounding != want {
+		t.Errorf("bounding extents: got %+v, want %+v", bounding, want)
+	}
+	if want := (Rect{X: 0, Y: 0, Width: w, Height: h}); clip != want {
+		t.Errorf("clip extents (no clip shape: the whole window): got %+v, want %+v", clip, want)
+	}
+	got, err := c.ShapeGetRectangles(win, ShapeBounding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(rects) {
+		t.Fatalf("rectangles: got %+v, want %+v", got, rects)
+	}
+	for i := range rects {
+		if got[i] != rects[i] {
+			t.Errorf("rectangle %d: got %+v, want %+v", i, got[i], rects[i])
+		}
+	}
+}
+
+// TestLiveSaverInfo reads the idle time from a live server (set SNOWTALE_LIVE_X to
+// run). The state is one of the four the protocol knows; a reader that is off by a
+// few bytes turns the id of the saver window into the state.
+func TestLiveSaverInfo(t *testing.T) {
+	addr := os.Getenv("SNOWTALE_LIVE_X")
+	if addr == "" {
+		t.Skip("set SNOWTALE_LIVE_X to a display name to run")
+	}
+	c, err := Connect(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, _, err := c.SaverQueryVersion(); err != nil {
+		t.Skipf("no MIT-SCREEN-SAVER: %v", err)
+	}
+	info, err := c.SaverQueryInfo(c.Setup.Screens[0].Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.State > SaverDisabled {
+		t.Errorf("state = %d, want one of 0 (off), 1 (on), 2 (cycle), 3 (disabled)", info.State)
+	}
 }

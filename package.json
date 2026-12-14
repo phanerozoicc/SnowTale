@@ -1,6 +1,6 @@
 {
   "name": "snowtale",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "description": "SnowTale — 适用于 macOS 13.0+（Apple Silicon & Intel 通用）的冬日圣诞桌面飘雪与桌面宠物语伴侣。",
   "bin": {
     "snowtale": "bin/cli.js",

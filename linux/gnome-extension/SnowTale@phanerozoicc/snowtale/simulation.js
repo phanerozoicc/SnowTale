@@ -284,8 +284,31 @@ var SnowSim = (function () {
         }
     };
 
-    /** Advance the simulation by dt seconds. */
-    Sim.prototype.step = function (dt) {
+    /**
+     * 🌨️ 暴雪爆发: n flakes appear above the top edge and fall out faster than usual; they are
+     * not replaced when they are gone (SnowScene+Festive.swift:1562, spawnFlake's burst mode).
+     */
+    Sim.prototype.burst = function (n) {
+        var r = this._rand;
+        for (var k = 0; k < n; k++) {
+            this._grow(this.count + 1);
+            var i = this.count;
+            this._new(i, false);
+            this.y[i] = -(4 + r() * 236);
+            this.v0[i] *= 1.15 + r() * 0.40;
+            this.dying[i] = 1;
+            this.count++;
+        }
+        this._updateDerived(this.count - n, this.count);
+    };
+
+    /**
+     * Advance the simulation by dt seconds.
+     * landTest(x, y, prevY, i), when given, is asked for every flake that moved down (y is the
+     * new position, prevY the old, both downwards); when it returns true the flake has landed
+     * on something (a snow pile) and is recycled at once.
+     */
+    Sim.prototype.step = function (dt, landTest) {
         if (!(dt > 0))
             return;
         if (dt > MAX_DT)
@@ -310,8 +333,14 @@ var SnowSim = (function () {
             else if (x > w + MARGIN)
                 x -= w + 2 * MARGIN;
 
+            var landed = false;
             if (y > h + MARGIN / 2) {
-                // Reached the bottom: recycle, unless the population is shrinking.
+                landed = true;    // reached the bottom
+            } else if (landTest && y > this.y[i] && landTest(x, y, this.y[i], i)) {
+                landed = true;    // reached a snow pile
+            }
+            if (landed) {
+                // Recycle, unless the population is shrinking.
                 if (this.dying[i]) {
                     this._removeAt(i);
                     continue;

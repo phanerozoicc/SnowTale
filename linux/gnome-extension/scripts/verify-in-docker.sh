@@ -116,9 +116,6 @@ field() { grep -oE "\"$1\":(\[[^]]*\](,\[[^]]*\])*)" <<<"${2:-}" | head -n 1; }
 
 # --- JavaScript evaluated inside the shell ----------------------------------------------------
 
-# The extension object is a thin wrapper (SnowTaleExtension); its `_controller` owns everything.
-CTRL="const so = ext && ext.stateObj; const ctrl = so ? (so._controller || so) : null;"
-
 STATE_JS="$(cat <<'EOF'
 (() => {
     const Main = imports.ui.main;
@@ -127,8 +124,8 @@ STATE_JS="$(cat <<'EOF'
     const ind = Main.panel.statusArea['SnowTale'];
     const ext = Main.extensionManager.lookup('SnowTale@phanerozoicc');
     const so = ext && ext.stateObj;
-    // While the extension is disabled the shell keeps stateObj, but its _controller is null.
-    const ctrl = so && so._controller ? so._controller : null;
+    // While the extension is disabled the shell keeps stateObj, but its controller is null.
+    const ctrl = so && so.controller ? so.controller : null;
     const settings = ctrl ? ctrl._settings : null;
     const at = a => kids.indexOf(a);
     const states = ['', 'ENABLED', 'DISABLED', 'ERROR', 'OUT_OF_DATE', 'DOWNLOADING',
@@ -219,7 +216,7 @@ EOF
 
 STEPS_JS="$(cat <<'EOF'
 (() => {
-    const ctrl = imports.ui.main.extensionManager.lookup('SnowTale@phanerozoicc').stateObj._controller;
+    const ctrl = imports.ui.main.extensionManager.lookup('SnowTale@phanerozoicc').stateObj.controller;
     const pacer = ctrl._pacer;
     if (!pacer.__verifyWrapped) {
         const tick = pacer.tick.bind(pacer);
@@ -279,7 +276,7 @@ LOCK_JS="$(cat <<'EOF'
         // (its session mode is 'unlock-dialog', and the extension does not list that mode in
         // metadata.json) and enables it again afterwards, which creates a new controller. A
         // controller read once before the lock would be a dead object after the unlock.
-        const ctrl = Main.extensionManager.lookup('SnowTale@phanerozoicc').stateObj._controller;
+        const ctrl = Main.extensionManager.lookup('SnowTale@phanerozoicc').stateObj.controller;
         if (ctrl && ctrl !== lastCtrl) {
             lastCtrl = ctrl;
             ctrlId++;
@@ -434,7 +431,7 @@ start_session() { # start_session TITLE SCREEN [MONITORS]
     step "$title: Xvfb $screen${monitors:+, virtual monitors $monitors}, session bus, extension"
     nsh stop >/dev/null 2>&1
     docker exec -e SCREEN="$screen" -e MONITORS="$monitors" "$SHELL_BOX" bash /tmp/nested-shell.sh start
-    nsh install "$UUID" "/out/$UUID.zip" "$SCHEMA" | grep -v '^    settings'
+    nsh install "$UUID" "/out/$UUID-gnome42.zip" "$SCHEMA" | grep -v '^    settings'
     nsh install "$HELPER_UUID" "/out/$HELPER_UUID.zip" | grep -v '^    settings'
     docker exec -d "$SHELL_BOX" bash /tmp/nested-shell.sh shell
     if ! nsh wait-shell; then
@@ -461,15 +458,16 @@ fi
 
 step "unit tests, schema check, zip build and a preview frame (gjs, no display)"
 docker run --rm --cpus "$CPUS" --name "$TEST_BOX" -v "$EXT_DIR:/src:ro" -v "$OUT:/out" "$IMAGE" bash -eu -c '
-    cd /tmp && rm -rf st && cp -r /src st && cd st
+    # Without the zips of the host: copied without their timestamps, make would keep them.
+    cd /tmp && rm -rf st && cp -r /src st && cd st && rm -rf _build
     echo "    gjs $(gjs --version), $(gnome-shell --version), $(uname -m)"
     make check
     make zip
-    cp "_build/'"$UUID"'.zip" /out/
-    unzip -l "_build/'"$UUID"'.zip" | sed "s/^/    /"
+    cp "_build/'"$UUID"'-gnome42.zip" "_build/'"$UUID"'.zip" /out/
+    unzip -l "_build/'"$UUID"'-gnome42.zip" | sed "s/^/    /"
     gjs tests/render-preview.js /out/preview-1080p.png 1920 1080 40
     echo "    translation packed into the zip:"
-    rm -rf /tmp/zi && mkdir -p /tmp/zi && unzip -q "_build/'"$UUID"'.zip" -d /tmp/zi
+    rm -rf /tmp/zi && mkdir -p /tmp/zi && unzip -q "_build/'"$UUID"'-gnome42.zip" -d /tmp/zi
     gjs tests/check-translations.js "/tmp/zi/'"$UUID"'" po/zh_CN.po
     echo "    control, the same check with locale/ removed from a copy:"
     rm -rf /tmp/ctl && cp -r "/tmp/zi/'"$UUID"'" /tmp/ctl && rm -rf /tmp/ctl/locale
@@ -479,7 +477,7 @@ docker run --rm --cpus "$CPUS" --name "$TEST_BOX" -v "$EXT_DIR:/src:ro" -v "$OUT
     rm -rf /tmp/ctl.out
 ' || { echo "stage 1 failed"; FAILS=$((FAILS + 1)); }
 
-if [ ! -f "$OUT/$UUID.zip" ]; then
+if [ ! -f "$OUT/$UUID-gnome42.zip" ]; then
     echo "no extension zip was built - stopping"
     exit 1
 fi

@@ -1,12 +1,9 @@
 package x11
 
 import (
-	"bufio"
 	"fmt"
-	"io"
 	"sync"
 	"testing"
-	"time"
 )
 
 // TestRequestSizes encodes every request the client can send and checks that
@@ -15,50 +12,8 @@ import (
 // server's request stream (the server would eat the start of the next
 // request). No X server is needed: replies are synthesised.
 func TestRequestSizes(t *testing.T) {
-	c := &Conn{
-		wr:      bufio.NewWriter(io.Discard),
-		pending: map[uint16]chan *replyMsg{},
-		Setup: &Setup{
-			MaxReqLen: 65535, // in 4-byte units
-			Formats:   []Format{{Depth: 24, BPP: 32, ScanlinePad: 32}},
-		},
-		ext: map[string]Extension{
-			"SHAPE":            {Name: "SHAPE", Major: 129, FirstEvent: 64},
-			"RANDR":            {Name: "RANDR", Major: 140, FirstEvent: 89},
-			"MIT-SHM":          {Name: "MIT-SHM", Major: 130, FirstEvent: 65},
-			"MIT-SCREEN-SAVER": {Name: "MIT-SCREEN-SAVER", Major: 131, FirstEvent: 66},
-			"Composite":        {Name: "Composite", Major: 132},
-		},
-	}
-
-	// Answer every round trip with an empty 64-byte reply.
-	stop := make(chan struct{})
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		seen := map[uint16]bool{}
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			c.mu.Lock()
-			for seq, ch := range c.pending {
-				if !seen[seq] {
-					seen[seq] = true
-					ch <- &replyMsg{data: make([]byte, 64)}
-				}
-			}
-			c.mu.Unlock()
-			time.Sleep(time.Millisecond)
-		}
-	}()
-	defer func() {
-		close(stop)
-		wg.Wait()
-	}()
+	c, stop := fakeConn()
+	defer stop()
 
 	var mu sync.Mutex
 	bad := []string{}
@@ -120,6 +75,7 @@ func TestRequestSizes(t *testing.T) {
 		{"RandRGetScreenResourcesCurrent", func() { c.RandRGetScreenResourcesCurrent(1) }},
 		{"RandRGetOutputInfo", func() { c.RandRGetOutputInfo(1, 2) }},
 		{"RandRGetCrtcInfo", func() { c.RandRGetCrtcInfo(1, 2) }},
+		{"RandRGetOutputPrimary", func() { c.RandRGetOutputPrimary(1) }},
 		{"ShmQueryVersion", func() { c.ShmQueryVersion() }},
 		{"ShmAttach", func() { c.ShmAttach(1, 2, false) }},
 		{"ShmDetach", func() { c.ShmDetach(1) }},

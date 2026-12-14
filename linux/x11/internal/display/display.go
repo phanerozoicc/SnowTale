@@ -58,7 +58,9 @@ func (d Info) String() string {
 // With RandR ≥ 1.2 that is one entry per active output; otherwise one entry
 // per X screen, named "screen-N".
 func Enumerate(c *x11.Conn) ([]Info, error) {
-	if major, minor, err := c.RandRQueryVersion(1, 2); err == nil && (major > 1 || (major == 1 && minor >= 2)) {
+	// RandR 1.3 is asked for because of RRGetOutputPrimary (the primary monitor);
+	// 1.2 is enough for the list of outputs.
+	if major, minor, err := c.RandRQueryVersion(1, 3); err == nil && (major > 1 || (major == 1 && minor >= 2)) {
 		out, err := enumerateRandR(c, major, minor)
 		if err != nil {
 			return nil, err
@@ -94,6 +96,11 @@ func enumerateRandR(c *x11.Conn, major, minor uint32) ([]Info, error) {
 		if err != nil {
 			return nil, fmt.Errorf("读取屏幕 %d 的显示器信息失败：%w", i, err)
 		}
+		// Which output is the primary one (0 = none; needs RandR 1.3).
+		var primary uint32
+		if major > 1 || (major == 1 && minor >= 3) {
+			primary, _ = c.RandRGetOutputPrimary(sc.Root)
+		}
 		seenCrtc := map[uint32]bool{}
 		for _, o := range res.Outputs {
 			info, err := c.RandRGetOutputInfo(o, res.ConfigTimestamp)
@@ -126,9 +133,7 @@ func enumerateRandR(c *x11.Conn, major, minor uint32) ([]Info, error) {
 			if d.Name == "" {
 				d.Name = fmt.Sprintf("output-%d", o)
 			}
-			if major > 1 || (major == 1 && minor >= 3) {
-				d.Primary = c.RandRIsPrimaryOutput(o)
-			}
+			d.Primary = primary != 0 && o == primary
 			seenCrtc[info.Crtc] = true
 			out = append(out, d)
 		}
@@ -215,12 +220,16 @@ func (s Selector) Match(all []Info) (selected []bool, unmatched []string) {
 
 // nameMatches compares an output name with a user token: equal or prefix,
 // ignoring case and separators ("edp" matches "eDP-1", "hdmi1" matches
-// "HDMI-1").
+// "HDMI-1"). A token with the "#n" suffix that --list-displays gives a duplicate
+// names exactly that monitor; without it, the token names every duplicate.
 func nameMatches(name, tok string) bool {
 	n := fold(name)
 	t := fold(tok)
+	if strings.IndexByte(t, '#') >= 0 {
+		return n == t
+	}
 	if i := strings.IndexByte(n, '#'); i >= 0 {
-		n = n[:i] // a "eDP-1#2" duplicate is still addressed as eDP-1
+		n = n[:i]
 	}
 	return strings.HasPrefix(n, t)
 }
