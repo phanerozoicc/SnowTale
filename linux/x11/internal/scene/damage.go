@@ -1,0 +1,632 @@
+package scene
+
+// Damage tracking for the incremental renderer of the X11 overlay.
+//
+// The scene is drawn into a persistent framebuffer; every frame the
+// renderer must know which parts of it changed. This file computes that as
+// a list of pixel rectangles in screen coordinates (origin top-left, y
+// down — the overlay's own coordinates). The rules mirror what Draw()
+// paints:
+//
+//   - piles report exactly the columns whose rendered height changed;
+//     position/size/visibility changes of a pile damage its whole box;
+//   - animated content damages per element, not per group: a walking
+//     buddy damages its own box, not the union of every buddy. Twinkling
+//     garland bulbs damage per bulb. Each element emits the union of its
+//     previous and current box — the previous pixels have to be erased,
+//     the current ones repainted — plus its current box every frame while
+//     it animates in place;
+//   - static content (the night band, resting balls, hung gifts) damages
+//     only when its box changes.
+//
+// The per-element keys are the scene's own object pointers; they are
+// stable for as long as an element lives.
+//
+// The damage is consumed once per frame with ConsumeDamage.
+
+import (
+	"math"
+
+	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/vec"
+)
+
+// rectF is a float rectangle in scene coordinates (y up).
+type rectF struct {
+	x0, y0, x1, y1 float64
+}
+
+func (r rectF) empty() bool    { return r.x1 <= r.x0 || r.y1 <= r.y0 }
+func (r rectF) nonempty() bool { return !r.empty() }
+
+func rectUnion(a, b rectF) rectF {
+	if a.empty() {
+		return b
+	}
+	if b.empty() {
+		return a
+	}
+	return rectF{
+		math.Min(a.x0, b.x0), math.Min(a.y0, b.y0),
+		math.Max(a.x1, b.x1), math.Max(a.y1, b.y1),
+	}
+}
+
+// damageGroup is one tracked piece of scene content whose box is a single
+// rectangle (piles keep their own per-column tracking on top).
+type damageGroup struct {
+	prev rectF
+	seen bool
+}
+
+// elems tracks one kind of scene content element by element. Keys are
+// the pointers of the live elements; each frame collectDamage walks the
+// elements and reports their boxes.
+type elems struct {
+	prev map[any]rectF
+	slot map[any]int // the phase slot of a continuously animating element
+	seq  int
+	keep map[any]bool // scratch, reused every frame
+}
+
+func newElems() elems {
+	return elems{prev: map[any]rectF{}, slot: map[any]int{}, keep: map[any]bool{}}
+}
+
+// track processes one element: key identifies it across frames, cur is
+// its current box (empty when the element is hidden — nothing to paint
+// or erase beyond what its previous box already covers), anim whether it
+// animates continuously.
+//
+// Continuous animators repaint at one frame in q, staggered per element,
+// instead of every frame: vector rasterization of a twinkling bulb or a
+// breathing buddy costs far too much for a change nobody can see at
+// 60 fps, and the erase-repaint union covers however far the element
+// moved since its last repaint. q == 1 repaints every frame.
+func (e *elems) track(d *damage, key any, cur rectF, anim bool, q int) {
+	prev, ok := e.prev[key]
+	e.keep[key] = true
+	if !ok {
+		e.slot[key] = e.seq % q
+		e.seq++
+		if cur.nonempty() {
+			d.add(cur)
+		}
+		e.prev[key] = cur
+		return
+	}
+	if cur.empty() {
+		// Hidden right now: erase at once, do not wait for the slot.
+		if prev.nonempty() {
+			d.add(prev)
+		}
+		e.prev[key] = cur
+		return
+	}
+	repaint := false
+	if anim {
+		repaint = (d.frame+e.slot[key])%q == 0
+	} else if cur != prev {
+		repaint = true
+	}
+	if repaint {
+		d.add(rectUnion(prev, cur))
+		e.prev[key] = cur
+	}
+}
+
+// sweep erases the boxes of elements that are gone since the last frame.
+func (e *elems) sweep(d *damage) {
+	for k, prev := range e.prev {
+		if !e.keep[k] {
+			if prev.nonempty() {
+				d.add(prev)
+			}
+			delete(e.prev, k)
+			delete(e.slot, k)
+		}
+	}
+	for k := range e.keep {
+		delete(e.keep, k)
+	}
+}
+
+// hideAll erases every element (fullscreen mode: nothing of this kind is
+// drawn) and clears the tracking.
+func (e *elems) hideAll(d *damage) {
+	for k, prev := range e.prev {
+		if prev.nonempty() {
+			d.add(prev)
+		}
+		delete(e.prev, k)
+		delete(e.slot, k)
+	}
+	for k := range e.keep {
+		delete(e.keep, k)
+	}
+}
+
+// damage holds the accumulated, not yet consumed damage of a scene.
+type damage struct {
+	rects   []rectF
+	invalid bool // the whole scene must be repainted
+	frame   int  // the scene's frame counter (the stagger clock)
+
+	ground damageGroup
+	wpiles map[int]damageGroup // window ID → box
+
+	balls    elems
+	clumps   elems
+	bursts   elems
+	gifts    elems
+	buddies  elems
+	trees    elems
+	fx       elems
+	plows    elems
+	garwires elems // the garland wires and caps
+	bulbs    elems // the twinkling bulbs
+}
+
+// Invalidate marks the whole scene for a full repaint (creation, resize,
+// mode changes).
+func (s *Scene) Invalidate() {
+	if s.dmg == nil {
+		s.dmg = newDamage()
+	}
+	s.dmg.invalid = true
+}
+
+func newDamage() *damage {
+	return &damage{
+		wpiles:   map[int]damageGroup{},
+		balls:    newElems(),
+		clumps:   newElems(),
+		bursts:   newElems(),
+		gifts:    newElems(),
+		buddies:  newElems(),
+		trees:    newElems(),
+		fx:       newElems(),
+		plows:    newElems(),
+		garwires: newElems(),
+		bulbs:    newElems(),
+	}
+}
+
+// dmgOf returns the scene's damage tracker, creating it on first use.
+func (s *Scene) dmgOf() *damage {
+	if s.dmg == nil {
+		s.dmg = newDamage()
+		s.dmg.invalid = true
+	}
+	return s.dmg
+}
+
+func (d *damage) add(r rectF) {
+	if !r.empty() {
+		d.rects = append(d.rects, r)
+	}
+}
+
+// trackGroup applies the emission rule of one single-rect group: emit the
+// union of the previous and the current box when the box changed, or when
+// the content animates inside it.
+func (g *damageGroup) track(d *damage, cur rectF, anim bool) {
+	changed := !g.seen || cur != g.prev
+	if anim || changed {
+		d.add(rectUnion(g.prev, cur))
+	}
+	g.prev = cur
+	g.seen = true
+}
+
+// pileBox is the conservative box of one pile in scene coordinates: its
+// strip, as tall as the snow can get. The ground's mounds grow to about
+// 2.3x maxH (Pile.Add). A pile without snow draws nothing and has no box:
+// its first flakes arrive through the column damage.
+func pileBox(p *Pile) rectF {
+	if p.Width <= 0 || p.Total < 0.5 {
+		return rectF{}
+	}
+	maxH := p.MaxH + 2
+	if p.OwnerID == ownerGround {
+		maxH = p.MaxH*2.3 + 2
+	}
+	return rectF{p.MinX, p.TopY, p.MinX + p.Width, p.TopY + maxH}
+}
+
+// ballBox is the box of one ball: the body plus the arms/sticks and the
+// rocking margin.
+func ballBox(b *Ball) rectF {
+	if b.Hidden {
+		return rectF{}
+	}
+	r := b.R + 14
+	return rectF{b.X - r, b.Y - r, b.X + r, b.Y + r}
+}
+
+// ballAnim reports whether one ball moves or plays an animation inside
+// its box (rolling, falling, dragged, bobbing, rocking, popping in).
+func ballAnim(b *Ball, t float64) bool {
+	if b.Falling || b.Dragging || b.SlideVx != 0 {
+		return true
+	}
+	if b.BobUntil > t || b.RockUntil > t {
+		return true
+	}
+	if b.HasPopT && t-b.PopT < 0.6 {
+		return true
+	}
+	return false
+}
+
+// buddyBox is the box of one buddy: body, raised arms and snow trail.
+func buddyBox(b *Buddy) rectF {
+	if b.Hidden {
+		return rectF{}
+	}
+	return rectF{b.X - 48, b.Y - 16, b.X + 48, b.Y + 84}
+}
+
+// buddyAnim reports whether a buddy repaints every frame: breathing,
+// walking or any action — a buddy is never truly static while alive.
+func buddyAnim(b *Buddy) bool { return true }
+
+// giftBox is the box of one dropped gift.
+func giftBox(g *Gift) rectF {
+	if g.Hidden {
+		return rectF{}
+	}
+	return rectF{g.X - 26, g.Y - 8, g.X + 26, g.Y + 50}
+}
+
+func giftAnim(g *Gift) bool {
+	switch g.State {
+	case "resting", "hung", "":
+		return false
+	}
+	return true
+}
+
+// treeBox is the box of one christmas tree, including the star's glow and
+// the scale animation margin.
+func treeBox(tr *Tree) rectF {
+	if tr.Hidden {
+		return rectF{}
+	}
+	sc := tr.CurrentScale
+	if sc <= 0 {
+		sc = tr.BaseScale
+	}
+	if sc <= 0 {
+		sc = 1
+	}
+	return rectF{tr.X - 38*sc - 6, tr.Y - 8, tr.X + 38*sc + 6, tr.Y + 90*sc + 6}
+}
+
+// treeAnim: the star pulses, the baubles twinkle — a visible tree always
+// repaints.
+func treeAnim(tr *Tree) bool { return true }
+
+// garlandBox: the box one garland's wire spans: the wire sags Sag below
+// the attach line.
+func garlandWireBox(g *Garland) rectF {
+	if g.Hidden {
+		return rectF{}
+	}
+	return rectF{g.X - 8, g.Y - g.Wire.Sag - 8, g.X + g.Width + 8, g.Y + 12}
+}
+
+// bulbBox is the box of one garland bulb: the glass drop plus the
+// additive glow halo.
+func bulbBox(g *Garland, b *GarlandBulb) rectF {
+	if g.Hidden || b.Hidden {
+		return rectF{}
+	}
+	scaleK := b.ScaleK
+	if scaleK == 0 {
+		scaleK = 1
+	}
+	r := 11*scaleK + 2
+	x, y := g.X+b.X, g.Y+b.Y
+	return rectF{x - r, y - r - 6, x + r, y + r}
+}
+
+// bulbAnim: the bulbs twinkle continuously.
+func bulbAnim(b *GarlandBulb) bool { return true }
+
+// collectDamage computes the damage of the frame that just stepped. Called
+// at the end of Step.
+func (s *Scene) collectDamage() {
+	d := s.dmgOf()
+	fs := s.Fullscreen
+	t := s.T
+
+	// --- the piles: exact dirty columns plus box changes ---
+	if !fs {
+		s.trackPile(d, &d.ground, s.Ground)
+		ids := map[int]bool{}
+		for _, win := range s.Windows {
+			if win.Pile == nil {
+				continue
+			}
+			ids[win.ID] = true
+			g := d.wpiles[win.ID]
+			s.trackPile(d, &g, win.Pile)
+			d.wpiles[win.ID] = g
+		}
+		for id, g := range d.wpiles {
+			if !ids[id] {
+				// The window (or its pile) vanished: its box is damage.
+				d.add(g.prev)
+				delete(d.wpiles, id)
+			}
+		}
+	} else {
+		// Fullscreen hides every pile; their boxes are damage once.
+		if d.ground.seen {
+			d.add(d.ground.prev)
+			d.ground = damageGroup{}
+		}
+		for id, g := range d.wpiles {
+			d.add(g.prev)
+			delete(d.wpiles, id)
+		}
+	}
+
+	// --- the animated content, element by element ---
+	d.frame = s.frame
+	if !fs {
+		for i := range s.Particles.Clumps {
+			c := &s.Particles.Clumps[i]
+			d.clumps.track(d, c, rectF{c.X - 8, c.Y - 8, c.X + 8, c.Y + 8}, true, 1)
+		}
+		d.clumps.sweep(d)
+
+		for _, b := range s.Balls.List {
+			d.balls.track(d, b, ballBox(b), !b.Hidden && ballAnim(b, t), 1)
+		}
+		d.balls.sweep(d)
+
+		for _, g := range s.Festive.Gifts {
+			d.gifts.track(d, g, giftBox(g), !g.Hidden && giftAnim(g), 1)
+		}
+		d.gifts.sweep(d)
+
+		for _, b := range s.Buddies.List {
+			q := 2
+			if b == s.Buddies.Dragged {
+				q = 1 // a dragged buddy must stick to the cursor
+			}
+			d.buddies.track(d, b, buddyBox(b), !b.Hidden && buddyAnim(b), q)
+		}
+		d.buddies.sweep(d)
+
+		for _, tr := range s.Festive.Trees {
+			d.trees.track(d, tr, treeBox(tr), !tr.Hidden && treeAnim(tr), 4)
+		}
+		d.trees.sweep(d)
+	} else {
+		d.clumps.hideAll(d)
+		d.balls.hideAll(d)
+		d.gifts.hideAll(d)
+		d.buddies.hideAll(d)
+		d.trees.hideAll(d)
+	}
+
+	// Bursts and fireworks draw over fullscreen too.
+	type burstKey struct {
+		fw bool
+		i  int
+	}
+	for i := range s.Particles.Bursts {
+		b := &s.Particles.Bursts[i]
+		d.bursts.track(d, b, rectF{b.X0 - 80, b.Y0 - 30, b.X0 + 80, b.Y0 + 100}, true, 1)
+	}
+	for i := range s.Particles.Fireworks {
+		b := &s.Particles.Fireworks[i]
+		d.bursts.track(d, b, rectF{b.X0 - 80, b.Y0 - 80, b.X0 + 80, b.Y0 + 80}, true, 1)
+	}
+	d.bursts.sweep(d)
+
+	// Garlands: the wires repaint only when they change; the bulbs twinkle
+	// all the time and damage per bulb.
+	garlands := make([]*Garland, 0, len(s.Festive.WindowGarlands)+1)
+	if g := s.Festive.TopGarland; g != nil {
+		garlands = append(garlands, g)
+	}
+	for _, g := range s.Festive.WindowGarlands {
+		garlands = append(garlands, g)
+	}
+	for _, g := range garlands {
+		d.garwires.track(d, g, garlandWireBox(g), false, 1)
+		for _, b := range g.Bulbs {
+			d.bulbs.track(d, b, bulbBox(g, b), !b.Hidden && bulbAnim(b), 4)
+		}
+	}
+	d.garwires.sweep(d)
+	d.bulbs.sweep(d)
+
+	// Top effects and the meteor.
+	for _, fx := range s.Festive.Fx {
+		r := 12.0
+		if fx.Kind == "ring" {
+			r = 70
+		}
+		d.fx.track(d, fx, rectF{fx.X - r, fx.Y - r, fx.X + r, fx.Y + r}, true, 1)
+	}
+	if m := s.Festive.Meteor; m != nil {
+		d.fx.track(d, m, rectF{m.X - 26, m.Y - 26, m.X + 26, m.Y + 26}, true, 1)
+	}
+	d.fx.sweep(d)
+
+	// Plows, sparkles and the reindeer (hidden under fullscreen).
+	if !fs {
+		for _, sw := range s.Festive.Sweepers {
+			d.plows.track(d, sw, rectF{sw.X - 100, sw.Y - 30, sw.X + 100, sw.Y + 70}, true, 1)
+		}
+		for _, sp := range s.Festive.Sparkles {
+			d.plows.track(d, sp, rectF{sp.X - 8, sp.Y - 8, sp.X + 8, sp.Y + 8}, true, 1)
+		}
+		if rn := s.Festive.Reindeer; rn != nil {
+			d.plows.track(d, rn, rectF{rn.X - 210, rn.Y - 50, rn.X + 210, rn.Y + 60}, true, 1)
+		}
+		d.plows.sweep(d)
+	} else {
+		d.plows.hideAll(d)
+	}
+}
+
+// garlandBox: the box one garland spans: the wire sags Sag below the
+// attach line, the bulbs and their glow hang lower.
+func garlandBox(g *Garland) rectF {
+	return rectF{g.X - 8, g.Y - g.Wire.Sag - 26, g.X + g.Width + 8, g.Y + 12}
+}
+
+// trackPile emits the damage of one pile: the strips of the columns whose
+// rendered height changed, plus its box when the box itself moved or the
+// pile appeared.
+func (s *Scene) trackPile(d *damage, g *damageGroup, p *Pile) {
+	box := pileBox(p)
+	changed := !g.seen || box != g.prev
+	if changed {
+		d.add(rectUnion(g.prev, box))
+	}
+	g.prev = box
+	g.seen = true
+
+	c0, c1 := p.DirtyRange()
+	if c0 < 0 {
+		return
+	}
+	// The strip is as tall as the highest snow of the dirty columns, with
+	// room for the rim glow above it.
+	maxH := 0.0
+	for c := c0; c < c1; c++ {
+		if float64(p.H[c]) > maxH {
+			maxH = float64(p.H[c])
+		}
+	}
+	if maxH < 1 {
+		maxH = 1 // a column that just emptied still has to be repainted
+	}
+	d.add(rectF{
+		p.MinX + float64(c0)*ColW - 1, p.TopY - 2,
+		p.MinX + float64(c1)*ColW + 1, p.TopY + maxH + 4,
+	})
+	p.ResetDirty()
+}
+
+// ConsumeDamage returns the damage accumulated since the last call as
+// pixel rectangles in screen coordinates (origin top-left, y down), and
+// resets it. Overlapping rectangles are not merged — the renderer merges.
+func (s *Scene) ConsumeDamage() []vec.Rect {
+	d := s.dmgOf()
+	out := make([]vec.Rect, 0, len(d.rects)+1)
+	h := s.Height
+	if d.invalid {
+		out = append(out, vec.Rect{X1: int(s.Width), Y1: int(s.Height)})
+	}
+	for _, r := range d.rects {
+		sx0 := int(math.Floor(r.x0))
+		sx1 := int(math.Ceil(r.x1))
+		sy0 := int(math.Floor(h - r.y1))
+		sy1 := int(math.Ceil(h - r.y0))
+		rc := vec.Rect{X0: sx0, Y0: sy0, X1: sx1, Y1: sy1}.Intersect(vec.Rect{X1: int(s.Width), Y1: int(s.Height)})
+		if !rc.Empty() {
+			out = append(out, rc)
+		}
+	}
+	d.rects = d.rects[:0]
+	d.invalid = false
+	return out
+}
+
+// VisibleScreenBoxes returns the boxes of everything the scene draws right
+// now (except the falling flakes, which the renderer boxes itself), as
+// pixel rectangles in screen coordinates (origin top-left, y down). The
+// XShape bounding region of the shape-mode overlay covers exactly these.
+func (s *Scene) VisibleScreenBoxes() []vec.Rect {
+	fs := s.Fullscreen
+	var boxes []rectF
+	add := func(r rectF) {
+		if !r.empty() {
+			boxes = append(boxes, r)
+		}
+	}
+	if s.Paused {
+		return nil
+	}
+	// The night band is always on (Festive.DrawNight draws it even in
+	// fullscreen).
+	bandH := math.Max(120, 0.20*s.Height)
+	add(rectF{0, s.Height - bandH, s.Width, s.Height})
+	if !fs {
+		if b := pileBox(s.Ground); !b.empty() {
+			add(b)
+		}
+		for _, win := range s.Windows {
+			if win.Pile != nil {
+				add(pileBox(win.Pile))
+			}
+		}
+		for _, b := range s.Balls.List {
+			add(ballBox(b))
+		}
+		for _, g := range s.Festive.Gifts {
+			add(giftBox(g))
+		}
+		for _, b := range s.Buddies.List {
+			add(buddyBox(b))
+		}
+		for _, tr := range s.Festive.Trees {
+			add(treeBox(tr))
+		}
+		for i := range s.Particles.Clumps {
+			c := &s.Particles.Clumps[i]
+			add(rectF{c.X - 8, c.Y - 8, c.X + 8, c.Y + 8})
+		}
+		for _, sw := range s.Festive.Sweepers {
+			add(rectF{sw.X - 100, sw.Y - 30, sw.X + 100, sw.Y + 70})
+		}
+		if rn := s.Festive.Reindeer; rn != nil {
+			add(rectF{rn.X - 210, rn.Y - 50, rn.X + 210, rn.Y + 60})
+		}
+	}
+	if g := s.Festive.TopGarland; g != nil && !g.Hidden {
+		add(garlandBox(g))
+	}
+	for _, g := range s.Festive.WindowGarlands {
+		if !g.Hidden {
+			add(garlandBox(g))
+		}
+	}
+	for _, b := range s.Particles.Bursts {
+		add(rectF{b.X0 - 80, b.Y0 - 30, b.X0 + 80, b.Y0 + 100})
+	}
+	for _, b := range s.Particles.Fireworks {
+		add(rectF{b.X0 - 80, b.Y0 - 80, b.X0 + 80, b.Y0 + 80})
+	}
+	for _, fx := range s.Festive.Fx {
+		r := 12.0
+		if fx.Kind == "ring" {
+			r = 70
+		}
+		add(rectF{fx.X - r, fx.Y - r, fx.X + r, fx.Y + r})
+	}
+	if m := s.Festive.Meteor; m != nil {
+		add(rectF{m.X - 26, m.Y - 26, m.X + 26, m.Y + 26})
+	}
+
+	out := make([]vec.Rect, 0, len(boxes))
+	h := s.Height
+	for _, r := range boxes {
+		sx0 := int(math.Floor(r.x0))
+		sx1 := int(math.Ceil(r.x1))
+		sy0 := int(math.Floor(h - r.y1))
+		sy1 := int(math.Ceil(h - r.y0))
+		rc := vec.Rect{X0: sx0, Y0: sy0, X1: sx1, Y1: sy1}.Intersect(vec.Rect{X1: int(s.Width), Y1: int(s.Height)})
+		if !rc.Empty() {
+			out = append(out, rc)
+		}
+	}
+	return out
+}

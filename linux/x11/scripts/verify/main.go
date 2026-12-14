@@ -134,9 +134,61 @@ func snowCount(s shot, bgpx [3]uint8, hasBG bool) int {
 	return n
 }
 
+// diffCountRegion counts the pixels that differ between two shots,
+// optionally inside x,y,w,h (empty = the whole image).
+func diffCountRegion(a, b shot, region string) int {
+	x0, y0, w, h := 0, 0, a.w, a.h
+	if region != "" {
+		if n, err := fmt.Sscanf(region, "%d,%d,%d,%d", &x0, &y0, &w, &h); err != nil || n != 4 {
+			fmt.Fprintln(os.Stderr, "verify: -region must be x,y,w,h")
+			os.Exit(2)
+		}
+	}
+	if a.w != b.w || a.h != b.h {
+		return -1
+	}
+	n := 0
+	for y := y0; y < y0+h && y < a.h; y++ {
+		for x := x0; x < x0+w && x < a.w; x++ {
+			i := (y*a.w + x) * 3
+			if diff(a.px[i:i+3], b.px[i:i+3]) > changeDiff {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// snowCountRegion counts the snow pixels inside one rectangle of a shot.
+func snowCountRegion(s shot, bgpx [3]uint8, hasBG bool, x0, y0, w, h int) int {
+	n := 0
+	for y := y0; y < y0+h && y < s.h; y++ {
+		if y < 0 {
+			continue
+		}
+		for x := x0; x < x0+w && x < s.w; x++ {
+			if x < 0 {
+				continue
+			}
+			i := (y*s.w + x) * 3
+			if isSnow(s.px[i:i+3], bgpx, hasBG) {
+				n++
+			}
+		}
+	}
+	return n
+}
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "probe" {
 		if err := probe(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "verify:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "winlist" {
+		if err := winlistProbe(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "verify:", err)
 			os.Exit(1)
 		}
@@ -151,6 +203,8 @@ func main() {
 	flagRef := flag.String("ref", "", "reference screenshot with more snow (PNG)")
 	flagMaxPct := flag.Int("max-pct", 0, "with -ref: at most this percentage of the reference's snow")
 	flagCount := flag.String("count", "", "print the number of snow pixels of this PNG and exit")
+	flagDiff := flag.String("diff", "", "with -count: print pixels differing between this PNG and -count")
+	flagRegion := flag.String("region", "", "with -count: only inside x,y,w,h")
 	flagBGWin := flag.String("bgwin", "", "show a full-screen window in RRGGBB and keep running")
 	flag.Parse()
 	if *flagBGWin != "" {
@@ -177,6 +231,24 @@ func main() {
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "verify:", err)
 			os.Exit(2)
+		}
+		if *flagDiff != "" {
+			o, err := load(*flagDiff)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "verify:", err)
+				os.Exit(2)
+			}
+			fmt.Println(diffCountRegion(s, o, *flagRegion))
+			return
+		}
+		if *flagRegion != "" {
+			var x, y, w, h int
+			if n, err := fmt.Sscanf(*flagRegion, "%d,%d,%d,%d", &x, &y, &w, &h); err != nil || n != 4 {
+				fmt.Fprintln(os.Stderr, "verify: -region must be x,y,w,h")
+				os.Exit(2)
+			}
+			fmt.Println(snowCountRegion(s, bgpx, hasBG, x, y, w, h))
+			return
 		}
 		fmt.Println(snowCount(s, bgpx, hasBG))
 		return

@@ -1,27 +1,29 @@
 package app
 
 import (
-	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/snow"
 	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/x11"
 )
 
 // snapshot keeps a copy of what lies under the snow on one display.
 //
 // Without a compositor an overlay window has to paint every pixel itself,
-// so flakes are drawn over a copy of the desktop. The copy is taken when
-// the overlay starts and then refreshed a few rows per frame, skipping the
-// pixels that are under a flake at that moment (they would show the flake
-// itself). A full pass over a 1080p display takes about 1.5 s, so changes
-// below the flakes (moving windows, a new wallpaper) follow with a short
-// delay only inside the flakes.
+// so the scene art and the flakes are drawn over a copy of the desktop.
+// The copy is taken when the overlay starts and then refreshed a few rows
+// per frame, skipping the pixels that are under snow at that moment (they
+// would show the snow itself). A full pass over a 1080p display takes about
+// 1.5 s, so changes below the snow (moving windows, a new wallpaper) follow
+// with a short delay only inside the snow.
+//
+// The copy lives in premultiplied RGBA like the scene framebuffer; the
+// conversion from the root visual's layout happens when the strips arrive.
 type snapshot struct {
 	c    *x11.Conn
 	root uint32
 	x, y int // position of the display inside the root window
 	w, h int
-	bg   []byte  // w*h*4 bytes, shared with the renderer
-	cov  []int32 // per pixel: how many snow rectangles cover it
-	next int     // next row to refresh
+	lay  PixelLayout // the root visual's layout, for the conversion
+	cov  []int32     // per pixel: how many snow rectangles cover it
+	next int         // next row to refresh
 }
 
 // refreshBudget is how many bytes of background are re-read per frame.
@@ -30,22 +32,21 @@ const refreshBudget = 96 << 10
 // captureRows is the height of one strip of a full capture.
 const captureRows = 256
 
-func newSnapshot(c *x11.Conn, root uint32, x, y, w, h int, ren *snow.Renderer) *snapshot {
-	s := &snapshot{c: c, root: root}
-	s.resize(x, y, w, h, ren.Background())
+func newSnapshot(c *x11.Conn, root uint32, x, y, w, h int, lay PixelLayout) *snapshot {
+	s := &snapshot{c: c, root: root, lay: lay}
+	s.resize(x, y, w, h)
 	return s
 }
 
-// resize prepares the snapshot for a new display size; the background
-// buffer belongs to the renderer and was just replaced by it.
-func (s *snapshot) resize(x, y, w, h int, bg []byte) {
-	s.x, s.y, s.w, s.h, s.bg = x, y, w, h, bg
+// resize prepares the snapshot for a new display size.
+func (s *snapshot) resize(x, y, w, h int) {
+	s.x, s.y, s.w, s.h = x, y, w, h
 	s.cov = make([]int32, w*h)
 	s.next = 0
 }
 
-// captureAll re-reads the whole display.
-func (s *snapshot) captureAll() error {
+// captureAll re-reads the whole display into bg (RGBA, w*h*4).
+func (s *snapshot) captureAll(bg []byte) error {
 	for y := 0; y < s.h; y += captureRows {
 		n := captureRows
 		if y+n > s.h {
@@ -55,14 +56,14 @@ func (s *snapshot) captureAll() error {
 		if err != nil {
 			return err
 		}
-		s.merge(img, y)
+		s.merge(img, y, bg)
 	}
 	return nil
 }
 
 // update moves the coverage map from the previous frame's rectangles to
 // the current ones.
-func (s *snapshot) update(old, cur []snow.Rect) {
+func (s *snapshot) update(old, cur []Rect) {
 	for _, r := range old {
 		s.add(r, -1)
 	}
@@ -71,7 +72,7 @@ func (s *snapshot) update(old, cur []snow.Rect) {
 	}
 }
 
-func (s *snapshot) add(r snow.Rect, delta int32) {
+func (s *snapshot) add(r Rect, delta int32) {
 	if r.X0 < 0 || r.Y0 < 0 || r.X1 > s.w || r.Y1 > s.h {
 		return
 	}
@@ -83,8 +84,8 @@ func (s *snapshot) add(r snow.Rect, delta int32) {
 	}
 }
 
-// refresh re-reads the next strip of the display, outside the flakes.
-func (s *snapshot) refresh() error {
+// refresh re-reads the next strip of the display into bg, outside the snow.
+func (s *snapshot) refresh(bg []byte) error {
 	if s.w <= 0 || s.h <= 0 {
 		return nil
 	}
@@ -106,32 +107,32 @@ func (s *snapshot) refresh() error {
 	if err != nil {
 		return err
 	}
-	s.merge(img, s.next)
+	s.merge(img, s.next, bg)
 	s.next += n
 	return nil
 }
 
-// merge copies an image of the display (drawn at row y0) into the
-// background, leaving covered pixels alone.
-func (s *snapshot) merge(img *x11.Image, y0 int) {
+// merge copies an image of the display (drawn at row y0) into the RGBA
+// background, converting the pixel layout and leaving covered pixels alone.
+func (s *snapshot) merge(img *x11.Image, y0 int, bg []byte) {
 	if img.Stride < s.w*4 || len(img.Data) < img.Stride*img.Height {
 		return
 	}
+	l := &s.lay
 	for row := 0; row < img.Height && y0+row < s.h; row++ {
 		cov := s.cov[(y0+row)*s.w:]
-		dst := s.bg[(y0+row)*s.w*4:]
+		dst := bg[(y0+row)*s.w*4:]
 		src := img.Data[row*img.Stride:]
-		for x := 0; x < s.w; {
+		for x := 0; x < s.w; x++ {
 			if cov[x] != 0 {
-				x++
 				continue
 			}
-			end := x
-			for end < s.w && cov[end] == 0 {
-				end++
-			}
-			copy(dst[x*4:end*4], src[x*4:end*4])
-			x = end
+			p := src[x*4:]
+			q := dst[x*4:]
+			q[0] = p[l.OR]
+			q[1] = p[l.OG]
+			q[2] = p[l.OB]
+			q[3] = 255
 		}
 	}
 }

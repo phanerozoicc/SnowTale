@@ -67,6 +67,8 @@ type Config struct {
 	FlakeSize float64
 	// Wind is a bias from -1 (left) to 1 (right).
 	Wind float64
+	// Sway scales the flakes' sideways drift (1.0 = as designed).
+	Sway float64
 	// FPS caps the animation frame rate.
 	FPS int
 	// Style is mixed, soft or crystal.
@@ -77,6 +79,29 @@ type Config struct {
 	Transparency string
 	// Scale is "auto" (derive from the DPI) or a fixed factor such as "1.5".
 	Scale string
+
+	// DriftDepth is how deep the snow piles grow, in points.
+	DriftDepth float64
+	// SnowOnWindows piles snow on the top edges of windows.
+	SnowOnWindows bool
+	// Snowballs enables the snowballs and the snowmen the buddies build.
+	Snowballs bool
+	// AutoPlow sends the snow plows that clear the ground now and then.
+	AutoPlow bool
+	// Garlands hangs blinking garlands across the monitor top and the windows.
+	Garlands bool
+	// Trees grows the christmas trees on the ground snow.
+	Trees bool
+	// Santa sends the sleigh with its reindeer across the sky.
+	Santa bool
+	// SantaInterval is the seconds between two sleigh flights.
+	SantaInterval int
+	// Buddies enables the christmas fellows walking the monitor.
+	Buddies bool
+	// BuddyVisiting lets the buddies visit the other monitors by parachute.
+	BuddyVisiting bool
+	// OverFullscreen draws the snow over fullscreen windows too.
+	OverFullscreen bool
 }
 
 // Default returns the settings used when no file exists.
@@ -85,11 +110,24 @@ func Default() Config {
 		Intensity:    340,
 		FlakeSize:    1.0,
 		Wind:         0,
+		Sway:         1.0,
 		FPS:          60,
 		Style:        StyleMixed,
 		IdleSeconds:  300,
 		Transparency: TransparencyAuto,
 		Scale:        "auto",
+
+		DriftDepth:     24,
+		SnowOnWindows:  true,
+		Snowballs:      true,
+		AutoPlow:       true,
+		Garlands:       true,
+		Trees:          true,
+		Santa:          true,
+		SantaInterval:  600,
+		Buddies:        true,
+		BuddyVisiting:  true,
+		OverFullscreen: true,
 	}
 }
 
@@ -137,6 +175,21 @@ func (c *Config) Normalize() []string {
 	default:
 		note("未知的雪花样式 %q，已改为 %q", c.Style, StyleMixed)
 		c.Style = StyleMixed
+	}
+	if c.Sway < 0 || c.Sway > 4 {
+		v := clampFloat(c.Sway, 0, 4)
+		note("摇摆 %.2f 超出范围，已改为 %.2f", c.Sway, v)
+		c.Sway = v
+	}
+	if c.DriftDepth < 10 || c.DriftDepth > 48 {
+		v := clampFloat(c.DriftDepth, 10, 48)
+		note("积雪深度 %.1f 超出范围，已改为 %.1f", c.DriftDepth, v)
+		c.DriftDepth = v
+	}
+	switch c.SantaInterval {
+	case 60, 300, 600, 1800:
+	default:
+		c.SantaInterval = 600
 	}
 	if c.IdleSeconds < 0 {
 		c.IdleSeconds = 0
@@ -354,6 +407,38 @@ func Parse(data []byte) (Config, error) {
 			bad("idleSeconds", fmt.Errorf("不是数字"))
 		}
 	}
+	num := func(key string, dst float64) float64 {
+		if v, ok := get(key); ok {
+			if n, ok2 := number(v); ok2 {
+				return n
+			}
+			bad(key, fmt.Errorf("不是数字"))
+		}
+		return dst
+	}
+	cfg.Sway = num("sway", cfg.Sway)
+	cfg.DriftDepth = num("driftdepth", cfg.DriftDepth)
+	cfg.SantaInterval = int(num("santainterval", float64(cfg.SantaInterval)))
+	boolean := func(key string, dst bool) bool {
+		if v, ok := get(key); ok {
+			var b bool
+			if err := json.Unmarshal(v, &b); err != nil {
+				bad(key, fmt.Errorf("不是布尔值"))
+			} else {
+				return b
+			}
+		}
+		return dst
+	}
+	cfg.SnowOnWindows = boolean("snowonwindows", cfg.SnowOnWindows)
+	cfg.Snowballs = boolean("snowballs", cfg.Snowballs)
+	cfg.AutoPlow = boolean("autoplow", cfg.AutoPlow)
+	cfg.Garlands = boolean("garlands", cfg.Garlands)
+	cfg.Trees = boolean("trees", cfg.Trees)
+	cfg.Santa = boolean("santa", cfg.Santa)
+	cfg.Buddies = boolean("buddies", cfg.Buddies)
+	cfg.BuddyVisiting = boolean("buddyvisiting", cfg.BuddyVisiting)
+	cfg.OverFullscreen = boolean("overfullscreen", cfg.OverFullscreen)
 	return cfg, parseErr
 }
 
@@ -376,16 +461,33 @@ func presetNames() []string {
 // MarshalJSON writes the canonical, commented-in-README form.
 func (c Config) MarshalJSON() ([]byte, error) {
 	out := struct {
-		Displays     []string `json:"displays"`
-		Intensity    int      `json:"intensity"`
-		FlakeSize    float64  `json:"flakeSize"`
-		Wind         float64  `json:"wind"`
-		FPS          int      `json:"fps"`
-		Style        string   `json:"style"`
-		IdleSeconds  int      `json:"idleSeconds"`
-		Transparency string   `json:"transparency"`
-		Scale        string   `json:"scale"`
-	}{c.Displays, c.Intensity, c.FlakeSize, c.Wind, c.FPS, c.Style, c.IdleSeconds, c.Transparency, c.Scale}
+		Displays       []string `json:"displays"`
+		Intensity      int      `json:"intensity"`
+		FlakeSize      float64  `json:"flakeSize"`
+		Wind           float64  `json:"wind"`
+		Sway           float64  `json:"sway"`
+		FPS            int      `json:"fps"`
+		Style          string   `json:"style"`
+		IdleSeconds    int      `json:"idleSeconds"`
+		Transparency   string   `json:"transparency"`
+		Scale          string   `json:"scale"`
+		DriftDepth     float64  `json:"driftDepth"`
+		SnowOnWindows  bool     `json:"snowOnWindows"`
+		Snowballs      bool     `json:"snowballs"`
+		AutoPlow       bool     `json:"autoPlow"`
+		Garlands       bool     `json:"garlands"`
+		Trees          bool     `json:"trees"`
+		Santa          bool     `json:"santa"`
+		SantaInterval  int      `json:"santaInterval"`
+		Buddies        bool     `json:"buddies"`
+		BuddyVisiting  bool     `json:"buddyVisiting"`
+		OverFullscreen bool     `json:"overFullscreen"`
+	}{
+		c.Displays, c.Intensity, c.FlakeSize, c.Wind, c.Sway, c.FPS, c.Style,
+		c.IdleSeconds, c.Transparency, c.Scale, c.DriftDepth, c.SnowOnWindows,
+		c.Snowballs, c.AutoPlow, c.Garlands, c.Trees, c.Santa, c.SantaInterval,
+		c.Buddies, c.BuddyVisiting, c.OverFullscreen,
+	}
 	if out.Displays == nil {
 		out.Displays = []string{}
 	}

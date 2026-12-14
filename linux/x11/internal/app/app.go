@@ -17,7 +17,8 @@ import (
 
 	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/config"
 	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/display"
-	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/snow"
+	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/scene"
+	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/winlist"
 	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/x11"
 )
 
@@ -63,17 +64,20 @@ const (
 
 // App is one running instance: a connection, the overlays and the main loop.
 type App struct {
-	opt  Options
-	cfg  config.Config
-	c    *x11.Conn
-	tr   *transport
-	sel  display.Selector
-	over []*overlay
+	opt      Options
+	cfg      config.Config
+	c        *x11.Conn
+	tr       *transport
+	sel      display.Selector
+	over     []*overlay
+	settings *scene.Settings    // shared by every overlay's scene
+	crew     *scene.Coordinator // the multi-monitor buddy coordinator
 
-	argbOK []bool       // per screen: a 32-bit visual with alpha exists
-	comp   []bool       // per screen: a compositor owns _NET_WM_CM_S<n>
-	cmAtom []uint32     // per screen: that selection
-	raise  []raiseState // per screen: re-raise bookkeeping
+	argbOK []bool             // per screen: a 32-bit visual with alpha exists
+	comp   []bool             // per screen: a compositor owns _NET_WM_CM_S<n>
+	cmAtom []uint32           // per screen: that selection
+	raise  []raiseState       // per screen: re-raise bookkeeping
+	wins   [][]winlist.Window // per screen: visible top-level windows, topmost first
 
 	maxRects int
 	paused   bool // toggled by SIGUSR1
@@ -159,12 +163,19 @@ func (a *App) run() error {
 		return err
 	}
 	defer a.releaseInstance()
+	a.applySettings()
+	a.crew = scene.NewCoordinator(func() *scene.Settings { return settingsOf(a) }, uint32(a.seed))
 	if err := a.setup(); err != nil {
 		return err
 	}
 	defer a.shutdown()
 	return a.loop()
 }
+
+// settingsOf returns the app's current scene settings (the coordinator
+// reads them through this indirection because the snapshot is replaced on
+// reload).
+func settingsOf(a *App) *scene.Settings { return a.settings }
 
 // checkWayland refuses to run inside a Wayland session unless forced: an
 // X11 overlay can only cover Xwayland's own windows, never Wayland ones.
@@ -243,6 +254,7 @@ func (a *App) setup() error {
 	a.comp = make([]bool, n)
 	a.cmAtom = make([]uint32, n)
 	a.raise = make([]raiseState, n)
+	a.wins = make([][]winlist.Window, n)
 	for i := range screens {
 		_, _, a.argbOK[i] = argbVisual(&screens[i], a.c.Setup)
 		a.cmAtom[i], _ = a.c.InternAtom(fmt.Sprintf("_NET_WM_CM_S%d", i))
@@ -269,6 +281,7 @@ func (a *App) setup() error {
 	if err := a.refreshDisplays(); err != nil {
 		return err
 	}
+	a.syncCrew()
 	for i := range screens {
 		log.Printf("屏幕 %d：%s", i, describeMode(a.argbOK[i], a.comp[i]))
 	}
@@ -323,15 +336,85 @@ func (a *App) useARGB(screen int) bool {
 	}
 }
 
-// params returns the simulation settings for a monitor.
-func (a *App) params(info display.Info) snow.Params {
-	return snow.Params{
-		Width:     info.Width,
-		Height:    info.Height,
-		Intensity: a.cfg.Intensity,
-		FlakeSize: a.cfg.FlakeSize,
-		Wind:      a.cfg.Wind,
-		Scale:     a.cfg.ScaleFactor(info.DPI()),
+// sceneRawSettings maps the app config onto the scene's raw settings. The
+// units differ: the scene follows the macOS app's percent sliders while
+// the config uses the X11 app's own units. The intensity of the config is
+// the target flake count at 1920×1080; the scene's intensity is a 0..100
+// slider whose fall speed and gusts it also drives, so the conversion goes
+// through IntensityForCount.
+func sceneRawSettings(c config.Config) scene.RawSettings {
+	raw := scene.DefaultRawSettings()
+	raw.Intensity = scene.IntensityForCount(c.Intensity)
+	raw.FlakeScale = c.FlakeSize * 100
+	raw.Wind = c.Wind * 100
+	raw.Sway = c.Sway * 100
+	raw.FPS = float64(c.FPS)
+	raw.DriftDepth = c.DriftDepth
+	raw.SnowOnWindows = c.SnowOnWindows
+	raw.Snowballs = c.Snowballs
+	raw.AutoPlow = c.AutoPlow
+	raw.Garlands = c.Garlands
+	raw.Trees = c.Trees
+	raw.SantaWithReindeer = c.Santa
+	raw.ReindeerInterval = c.SantaInterval
+	raw.BuddiesEnabled = c.Buddies
+	raw.BuddyVisiting = c.BuddyVisiting
+	raw.OverFullscreen = c.OverFullscreen
+	raw.SoundEffects = false // the X11 edition has no audio
+	return raw
+}
+
+// applySettings rebuilds the shared settings snapshot and hands it to
+// every scene; the crew coordinator hears about it on its next tick.
+func (a *App) applySettings() {
+	a.settings = scene.NewSettings(sceneRawSettings(a.cfg))
+	for _, o := range a.over {
+		o.sc.Settings = a.settings
+		o.sc.ApplySettings()
+		o.sc.SyncFlakes()
+		o.applyFlakeStyle()
+	}
+	if a.crew != nil {
+		a.crew.SettleCrew()
+		a.crew.ResetDeadlines()
+	}
+}
+
+// syncCrew keeps the coordinator's scene list in line with the overlays:
+// every overlay's scene carries its monitor's frame in global X11
+// coordinates for the neighbour logic.
+func (a *App) syncCrew() {
+	if a.crew == nil {
+		return
+	}
+	scenes := make([]*scene.Scene, 0, len(a.over))
+	for _, o := range a.over {
+		fr := &scene.FrameRect{
+			X: float64(o.info.X), Y: float64(o.info.Y),
+			W: float64(o.info.Width), H: float64(o.info.Height),
+		}
+		if o.sc.Frame == nil ||
+			o.sc.Frame.X != fr.X || o.sc.Frame.Y != fr.Y ||
+			o.sc.Frame.W != fr.W || o.sc.Frame.H != fr.H {
+			o.sc.Frame = fr
+		}
+		scenes = append(scenes, o.sc)
+	}
+	if len(scenes) != len(a.crew.Scenes) {
+		a.crew.Scenes = scenes
+		a.crew.SettleCrew()
+		return
+	}
+	same := true
+	for i := range scenes {
+		if a.crew.Scenes[i] != scenes[i] {
+			same = false
+			break
+		}
+	}
+	if !same {
+		a.crew.Scenes = scenes
+		a.crew.SettleCrew()
 	}
 }
 
@@ -376,6 +459,7 @@ func (a *App) refreshDisplays() error {
 		a.over = append(a.over, o)
 		o.report()
 	}
+	a.syncCrew()
 	if len(a.over) == 0 {
 		if err := a.c.Flush(); err != nil {
 			return err
@@ -385,28 +469,28 @@ func (a *App) refreshDisplays() error {
 	return a.c.Flush()
 }
 
-// rebuild recreates the overlays (of one screen, or all with -1) with the
-// current settings; the flakes are kept unless the style changed.
-func (a *App) rebuild(screen int, keepFlakes bool) {
-	for i, o := range a.over {
+// rebuild recreates the overlays of one screen (or all with -1): the
+// drawing mode changed with the compositor. The scene and everything it
+// accumulated starts over; a mode switch is rare enough for that.
+func (a *App) rebuild(screen int) {
+	kept := a.over[:0]
+	for _, o := range a.over {
 		if screen >= 0 && o.info.Screen != screen {
+			kept = append(kept, o)
 			continue
 		}
-		sim := o.sim
+		info := o.info
 		o.destroy()
-		n, err := a.newOverlay(o.info, a.seed)
+		n, err := a.newOverlay(info, a.seed)
 		if err != nil {
 			log.Printf("无法在显示器 %s 上显示雪花：%v", o.info.Name, err)
-			a.over = append(a.over[:i], a.over[i+1:]...)
-			return
+			continue
 		}
-		if keepFlakes {
-			n.sim = sim
-			n.sim.SetParams(n.params())
-		}
-		a.over[i] = n
+		kept = append(kept, n)
 		n.report()
 	}
+	a.over = kept
+	a.syncCrew()
 	a.c.Flush()
 }
 
@@ -462,8 +546,114 @@ func (a *App) pollCompositor() {
 		}
 		a.comp[i] = now
 		log.Printf("屏幕 %d：%s", i, describeMode(a.argbOK[i], now))
-		a.rebuild(i, true)
+		a.rebuild(i)
 	}
+}
+
+// pollWindows inventories the visible top-level windows once per second and
+// hands every overlay the part of the list that concerns its monitor. The
+// scene uses it to pile snow on the windows and to hide its actors while a
+// fullscreen window covers the monitor. Polling is fast enough for this:
+// windows move far slower than the snow, and a one-second lag before a pile
+// forms is invisible next to the time the pile itself takes to grow.
+func (a *App) pollWindows() {
+	screens := a.c.Setup.Screens
+	if len(a.wins) != len(screens) {
+		a.wins = make([][]winlist.Window, len(screens))
+	}
+	used := make([]bool, len(screens))
+	for _, o := range a.over {
+		if o.info.Screen < len(used) {
+			used[o.info.Screen] = true
+		}
+	}
+	for i := range screens {
+		if !used[i] {
+			a.wins[i] = nil
+			continue
+		}
+		list, err := winlist.Poll(a.c, screens[i].Root)
+		if err != nil {
+			// The last inventory stays in place: a failing poll is a
+			// passing problem far more often than a dying window manager.
+			if a.opt.Verbose {
+				log.Printf("读取屏幕 %d 的窗口列表失败：%v", i, err)
+			}
+			continue
+		}
+		a.wins[i] = list
+	}
+	for _, o := range a.over {
+		mon := winlist.Rectangle{X: o.info.X, Y: o.info.Y, W: o.info.Width, H: o.info.Height}
+		o.wins, o.fullscreen = distributeWindows(a.wins[o.info.Screen], mon, o.wins[:0])
+		o.applyWindows()
+	}
+}
+
+// applyWindows feeds the overlay's share of the window inventory into its
+// scene and applies the fullscreen state: the scene hides its decorations
+// under a fullscreen window, and the whole overlay hides unless the user
+// asked for snow over fullscreen apps.
+func (o *overlay) applyWindows() {
+	infos := windowsToSceneInfo(o.wins, float64(o.info.X), float64(o.info.Y),
+		float64(o.info.Width), float64(o.info.Height))
+	o.sc.PollWindows(infos)
+	o.sc.SetFullscreen(o.fullscreen)
+
+	// A fullscreen window (video, game) gets no snow unless the user asked
+	// for it — core.js _applyVisibility.
+	hidden := o.fullscreen && !o.sc.Settings.ShowOverFullscreen
+	if hidden == o.hidden {
+		return
+	}
+	o.hidden = hidden
+	if hidden {
+		log.Printf("显示器 %s：有全屏窗口，暂停下雪", o.info.Name)
+		o.clear()
+	} else {
+		log.Printf("显示器 %s：全屏窗口已关闭，继续下雪", o.info.Name)
+	}
+}
+
+// windowsToSceneInfo converts the front-to-back inventory of one monitor
+// into the scene's window list. Scene coordinates: x relative to the
+// monitor, y up from its bottom edge; windows fully outside the monitor
+// are dropped.
+func windowsToSceneInfo(wins []winlist.Window, monX, monY, monW, monH float64) []scene.WindowInfo {
+	infos := make([]scene.WindowInfo, 0, len(wins))
+	for _, w := range wins {
+		if !w.Onscreen {
+			continue
+		}
+		minX := float64(w.X) - monX
+		maxX := float64(w.X+w.W) - monX
+		maxY := monH - (float64(w.Y) - monY)
+		minY := monH - (float64(w.Y+w.H) - monY)
+		if maxX <= 0 || minX >= monW || maxY <= 0 || minY >= monH {
+			continue
+		}
+		infos = append(infos, scene.WindowInfo{
+			ID:   int(w.XID),
+			Rect: scene.WinRect{MinX: minX, MinY: minY, MaxX: maxX, MaxY: maxY},
+		})
+	}
+	return infos
+}
+
+// distributeWindows selects the windows of a screen inventory that intersect
+// the monitor, reusing dst; fullscreen is true when a fullscreen window
+// covers the monitor completely.
+func distributeWindows(list []winlist.Window, mon winlist.Rectangle, dst []winlist.Window) (out []winlist.Window, fullscreen bool) {
+	out = dst
+	for _, w := range list {
+		if w.Rect().Overlaps(mon) {
+			out = append(out, w)
+		}
+		if w.Fullscreen && w.Rect().Covers(mon) {
+			fullscreen = true
+		}
+	}
+	return out, fullscreen
 }
 
 // pollIdle pauses the snow while the user is away or the screen is locked.
@@ -558,18 +748,46 @@ func (a *App) reload() {
 	for _, n := range cfg.Normalize() {
 		log.Printf("配置：%s", n)
 	}
-	keep := cfg.Style == a.cfg.Style
+	transparencyChanged := cfg.Transparency != a.cfg.Transparency
 	a.cfg = cfg
 	a.sel = display.ParseSelector(strings.Join(cfg.Displays, ","))
 	a.saverOK = cfg.IdleSeconds > 0
 	if a.idle && !a.saverOK {
 		a.idle = false
 	}
+	// The scenes live on: the settings snapshot is replaced underneath
+	// them, the accumulated snow and the buddies stay.
+	a.applySettings()
 	if err := a.refreshDisplays(); err != nil {
 		log.Printf("%v", err)
 	}
-	a.rebuild(-1, keep)
+	a.syncCrew()
+	if transparencyChanged {
+		a.rebuild(-1)
+	}
 	log.Printf("配置已重新加载：%s", describeConfig(cfg))
+}
+
+// dumpState is SIGUSR2: one machine-readable line per monitor with the
+// scene's state — buddy positions, drag state, pile totals. Tests and
+// curious users read it from the log.
+func (a *App) dumpState() {
+	for _, o := range a.over {
+		sc := o.sc
+		buddies := ""
+		for i, b := range sc.Buddies.List {
+			if i > 0 {
+				buddies += ","
+			}
+			buddies += fmt.Sprintf("#%d@%.1f,%.1f", b.Kind, b.X, b.Y)
+		}
+		if buddies == "" {
+			buddies = "none"
+		}
+		log.Printf("状态 显示器 %s：屏幕 %d，全屏 %v，隐藏 %v，拖拽 %v，积雪 %.1f，雪球 %d，小伙伴 [%s]，雪花 %d",
+			o.info.Name, o.info.Screen, o.fullscreen, o.hidden, o.dragging,
+			sc.Ground.Total, sc.Balls.Count(), buddies, sc.Flakes.Count)
+	}
 }
 
 // describeConfig renders the settings as one line for the log.
@@ -610,8 +828,8 @@ func (a *App) shutdown() {
 // loop is the main loop: it paces the frames and handles events, signals
 // and periodic checks between them.
 func (a *App) loop() error {
-	sig := make(chan os.Signal, 4)
-	signal.Notify(sig, syscall.SIGUSR1, syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM)
+	sig := make(chan os.Signal, 5)
+	signal.Notify(sig, syscall.SIGUSR1, syscall.SIGUSR2, syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(sig)
 	dead := make(chan error, 1)
 	a.c.OnClose = func(err error) {
@@ -639,6 +857,7 @@ func (a *App) loop() error {
 			poll = now.Add(pollEvery)
 			a.pollCompositor()
 			a.pollIdle()
+			a.pollWindows()
 		}
 		if !rrDue.IsZero() && !now.Before(rrDue) {
 			rrDue = time.Time{}
@@ -701,6 +920,8 @@ func (a *App) loop() error {
 			case syscall.SIGUSR1:
 				a.togglePause()
 				last = time.Now() // resume without a jump
+			case syscall.SIGUSR2:
+				a.dumpState()
 			case syscall.SIGHUP:
 				a.reload()
 				// reload() may change FPS; the frame interval must follow it,
@@ -753,6 +974,9 @@ func (a *App) frame(dt float64, st *stats, rrDue, raiseDue *time.Time) error {
 	t0 := time.Now()
 	defer func() { st.cost += time.Since(t0) }()
 	a.beginFrame(rrDue, raiseDue)
+	if a.crew != nil {
+		a.crew.Tick(dt)
+	}
 	for _, o := range a.over {
 		if d := time.Duration(dt * float64(time.Second)); d > st.gap {
 			st.gap = d
@@ -761,9 +985,9 @@ func (a *App) frame(dt float64, st *stats, rrDue, raiseDue *time.Time) error {
 		if err := o.push(); err != nil {
 			return err
 		}
-		st.rects += len(o.frame.Rects)
-		st.flakes += o.sim.Count()
-		if len(o.frame.Rects) == 0 {
+		st.rects += len(o.frame)
+		st.flakes += o.sc.Flakes.Count
+		if len(o.frame) == 0 {
 			st.empty++
 		}
 	}
@@ -837,7 +1061,31 @@ func (a *App) onEvent(ev x11.Event, rrDue, raiseDue *time.Time) {
 		if len(ev.Data) >= 13 && ev.Data[12] == visibilityFullyObscured && a.isOverlay(binary.LittleEndian.Uint32(ev.Data[8:])) {
 			a.scheduleRaise(raiseDue)
 		}
+	case ev.Type == x11.ButtonPress, ev.Type == x11.ButtonRelease, ev.Type == x11.MotionNotify:
+		win, x, y, _, _ := x11.ButtonEvent(ev.Data)
+		o := a.overlayByWindow(win)
+		if o == nil {
+			return
+		}
+		switch ev.Type {
+		case x11.ButtonPress:
+			o.press(int(x), int(y))
+		case x11.ButtonRelease:
+			o.release(int(x), int(y))
+		default:
+			o.drag(int(x), int(y))
+		}
 	}
+}
+
+// overlayByWindow returns the overlay of a window id, if it is one.
+func (a *App) overlayByWindow(win uint32) *overlay {
+	for _, o := range a.over {
+		if o.win == win {
+			return o
+		}
+	}
+	return nil
 }
 
 func (a *App) scheduleRaise(raiseDue *time.Time) {

@@ -44,6 +44,14 @@ type Pile struct {
 	Occ               []uint8
 	AllowMoundGrowth  bool
 	Total             float64
+
+	// Dirty-column tracking for the damage tracker: qh is the height of
+	// every column rounded to whole pixels as it was last reported, dc0/dc1
+	// the half-open range of columns that changed since.
+	qh      []int16
+	dc0     int
+	dc1     int
+	touched bool
 }
 
 // NewPile creates a pile strip. allowMoundGrowth: only the ground grows
@@ -60,9 +68,80 @@ func NewPile(minX, topY, width, maxH float64, allowMoundGrowth bool) *Pile {
 		Caps:             make([]float32, n),
 		Occ:              make([]uint8, n),
 		AllowMoundGrowth: allowMoundGrowth,
+		dc0:              -1,
 	}
+	p.qh = make([]int16, n)
 	p.ResetCaps()
 	return p
+}
+
+// qHeight quantizes a column height to whole pixels: the damage tracker
+// repaints what the eye can see, not every subpixel drift.
+func qHeight(h float32) int16 {
+	if h < 0.4 {
+		return 0
+	}
+	return int16(math.Round(float64(h)))
+}
+
+// note records the current state of column c; a change since the last
+// repainted state extends the dirty range.
+func (p *Pile) note(c int) {
+	if c < 0 || c >= p.N || len(p.qh) != p.N {
+		return
+	}
+	q := qHeight(p.H[c])
+	if q == p.qh[c] {
+		return
+	}
+	p.qh[c] = q
+	p.touched = true
+	if p.dc0 < 0 {
+		p.dc0, p.dc1 = c, c+1
+		return
+	}
+	if c < p.dc0 {
+		p.dc0 = c
+	}
+	if c+1 > p.dc1 {
+		p.dc1 = c + 1
+	}
+}
+
+// noteAll marks every column.
+func (p *Pile) noteAll() {
+	for c := range p.H {
+		p.note(c)
+	}
+}
+
+// noteRange marks the columns overlapping x in [x0, x1].
+func (p *Pile) noteRange(x0, x1 float64) {
+	c0 := p.ColAt(math.Min(x0, x1))
+	c1 := p.ColAt(math.Max(x0, x1))
+	if c0 < 0 {
+		c0 = 0
+	}
+	if c1 < 0 {
+		c1 = p.N - 1
+	}
+	for c := c0; c <= c1; c++ {
+		p.note(c)
+	}
+}
+
+// DirtyRange returns the half-open range of columns whose rendered state
+// changed since ResetDirty, or -1, 0 when nothing did.
+func (p *Pile) DirtyRange() (int, int) {
+	if !p.touched {
+		return -1, 0
+	}
+	return p.dc0, p.dc1
+}
+
+// ResetDirty clears the dirty range; the renderer has the state now.
+func (p *Pile) ResetDirty() {
+	p.dc0, p.dc1, p.touched = -1, 0, false
 }
 
 // ColAt returns the column under x, or -1 outside the strip.
@@ -135,6 +214,8 @@ func (p *Pile) Move(minX, topY, width float64) {
 		p.H = make([]float32, p.N)
 		p.Caps = make([]float32, p.N)
 		p.Occ = make([]uint8, p.N)
+		p.qh = make([]int16, p.N)
+		p.dc0, p.dc1, p.touched = -1, 0, false
 		p.ResetCaps()
 		p.Total = 0
 	}
@@ -161,6 +242,7 @@ func (p *Pile) Add(c int, amount float64) {
 		}
 		p.H[i] = float32(nextH)
 		p.Total += gained
+		p.note(i)
 		if p.AllowMoundGrowth && nextH >= float64(p.Caps[i])*0.94 {
 			// Ground mounds: the cap itself grows, up to about 2.3x maxH in waves.
 			wave := 0.72 + 0.28*math.Sin(float64(i)*0.045)
@@ -182,6 +264,7 @@ func (p *Pile) SetColumn(c int, h float64) {
 	}
 	p.Total += h - float64(p.H[c])
 	p.H[c] = float32(h)
+	p.note(c)
 }
 
 // OcclusionRect is a window rectangle for occlusion tests.
@@ -206,9 +289,11 @@ func (p *Pile) Occlude(rects []OcclusionRect, probeY float64) bool {
 			p.Occ[c] = 1
 			p.Total -= float64(p.H[c])
 			p.H[c] = 0
+			p.note(c)
 			changed = true
 		} else if !hidden && p.Occ[c] != 0 {
 			p.Occ[c] = 0
+			p.note(c)
 			changed = true
 		}
 	}
@@ -236,6 +321,8 @@ func (p *Pile) Relax() float64 {
 		}
 		h[i] = float32(math.Max(0, math.Min(float64(caps[i]), float64(h[i])-m)))
 		h[i+1] = float32(math.Max(0, math.Min(float64(caps[i+1]), float64(h[i+1])+m)))
+		p.note(i)
+		p.note(i + 1)
 		moved += math.Abs(m)
 	}
 	p.recount()
@@ -279,7 +366,10 @@ func (p *Pile) Release(fling PileClump, budget float64, rand01 func() float64) [
 // Clear empties the pile.
 func (p *Pile) Clear() {
 	for i := range p.H {
-		p.H[i] = 0
+		if p.H[i] != 0 {
+			p.H[i] = 0
+			p.note(i)
+		}
 	}
 	p.Total = 0
 }
@@ -305,6 +395,7 @@ func (p *Pile) Wipe(fromX, toX float64) float64 {
 			taken += float64(p.H[c])
 			p.Total -= float64(p.H[c])
 			p.H[c] = 0
+			p.note(c)
 		}
 	}
 	return taken

@@ -104,10 +104,14 @@ type Sim struct {
 	FlakeScale float64
 	Wind       float64 // user wind bias -1..1
 	Sway       float64 // user sway multiplier
-	fallSpeed  float64
-	gustScale  float64
-	filled     bool
-	prefill    bool
+	// CrystalChance, when HasCrystalChance is set, replaces the per-layer
+	// crystal probability (the X11 app's soft/crystal flake styles).
+	CrystalChance    [3]float64
+	HasCrystalChance bool
+	fallSpeed        float64
+	gustScale        float64
+	filled           bool
+	prefill          bool
 
 	X, Y     []float32
 	V0       []float32
@@ -189,7 +193,11 @@ func (s *Sim) newFlake(i int, fromTop bool) {
 		li = 1
 	}
 	size := layerSize[li][0] + r()*(layerSize[li][1]-layerSize[li][0])
-	crystal := r() < crystalChance[li]
+	chances := crystalChance
+	if s.HasCrystalChance {
+		chances = s.CrystalChance
+	}
+	crystal := r() < chances[li]
 
 	s.X[i] = float32(-simMargin + r()*(float64(s.Width)+2*simMargin))
 	if fromTop {
@@ -281,6 +289,10 @@ type SimConfig struct {
 	HasPrefill   bool
 	Count        int
 	HasCount     bool
+	// CrystalChance replaces the per-layer crystal probability; the flakes
+	// keep whatever kind they already are, only new ones follow it.
+	CrystalChance    [3]float64
+	HasCrystalChance bool
 }
 
 // Configure changes the simulation parameters.
@@ -303,6 +315,10 @@ func (s *Sim) Configure(c SimConfig) {
 	}
 	if c.HasCount {
 		s.SetTarget(c.Count)
+	}
+	if c.HasCrystalChance {
+		s.CrystalChance = c.CrystalChance
+		s.HasCrystalChance = true
 	}
 	s.Refresh()
 }

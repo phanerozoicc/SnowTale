@@ -2,6 +2,27 @@ package vec
 
 import "math"
 
+// Trigonometry lookup: flattening paths (arcs, stroke caps) evaluates
+// sine and cosine thousands of times per frame at coarse angular steps,
+// so a 4096-entry table trades invisible error for a large constant
+// factor. Angles wrap; the error stays under 1e-3 radians.
+const trigN = 4096
+
+var trigSin, trigCos [trigN]float64
+
+func init() {
+	for i := 0; i < trigN; i++ {
+		a := 2 * math.Pi * float64(i) / trigN
+		trigSin[i] = math.Sin(a)
+		trigCos[i] = math.Cos(a)
+	}
+}
+
+func fastSinCos(a float64) (sin, cos float64) {
+	i := int(a*(trigN/(2*math.Pi))+0.5) & (trigN - 1)
+	return trigSin[i], trigCos[i]
+}
+
 // pt is a flattened-path vertex in device space scaled by ss.
 type pt struct{ x, y float64 }
 
@@ -96,7 +117,7 @@ func (p *path) closePath() {
 }
 
 // arc appends a circular arc (angles in radians, cairo direction: increasing
-// angle is clockwise in cairo's y-down space; here it simply interpolates).
+// angle is clockwise in cairo.s y-down space; here it simply interpolates).
 func (p *path) arc(cx, cy, r, a0, a1 float64) {
 	span := a1 - a0
 	n := int(math.Abs(span)*r/3) + 2
@@ -105,8 +126,9 @@ func (p *path) arc(cx, cy, r, a0, a1 float64) {
 	}
 	for i := 0; i <= n; i++ {
 		a := a0 + span*float64(i)/float64(n)
-		x := cx + math.Cos(a)*r
-		y := cy + math.Sin(a)*r
+		sn, cs := fastSinCos(a)
+		x := cx + cs*r
+		y := cy + sn*r
 		if i == 0 && !p.open {
 			p.moveTo(x, y)
 		} else {
@@ -151,10 +173,21 @@ type groupCtx struct {
 // NewCtx creates a drawing context for img.
 func NewCtx(img *Image) *Ctx {
 	c := &Ctx{img: img}
-	c.st.m = Identity()
-	c.st.op = Over
-	c.st.clipRect = Rect{0, 0, img.W, img.H}
+	c.Reset(img)
 	return c
+}
+
+// Reset rebinds the context to an image with a pristine graphics state.
+// Reusing one context avoids allocating a new one for every repaint.
+func (c *Ctx) Reset(img *Image) {
+	c.img = img
+	c.st = gstate{m: Identity(), op: Over, clipRect: Rect{0, 0, img.W, img.H}}
+	c.stack = c.stack[:0]
+	c.p = path{}
+	c.src = nil
+	c.hasSrc = false
+	c.lineW = 0
+	c.groups = c.groups[:0]
 }
 
 // Image returns the target image.

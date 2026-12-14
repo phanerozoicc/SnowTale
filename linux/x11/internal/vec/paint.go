@@ -2,7 +2,6 @@ package vec
 
 import (
 	"math"
-	"sort"
 )
 
 // All rasterization happens in supersample space: device pixels scaled by
@@ -11,8 +10,15 @@ import (
 // flat transforms the current path into device space at supersample
 // resolution and returns the flattened subpaths plus the bounding rect in
 // device pixels (unclipped, padded for AA).
+//
+// Subpaths whose device-space bounding box falls entirely outside the
+// clip rectangle are dropped before flattening: the scene redraws
+// everything inside small damaged rectangles, and this culling is what
+// keeps a full-screen scene affordable. The control-point hull is a
+// conservative bound of bezier geometry, so nothing visible is lost.
 func (c *Ctx) flat() ([]subpath, Rect) {
 	m := c.st.m
+	clip := c.st.clipRect
 	out := make([]subpath, 0, len(c.p.subs))
 	var r Rect
 	first := true
@@ -35,8 +41,51 @@ func (c *Ctx) flat() ([]subpath, Rect) {
 			r.Y1 = py + 1
 		}
 	}
-	for _, s := range c.p.subs {
+	for si := range c.p.subs {
+		s := &c.p.subs[si]
 		if len(s.pts) < 2 {
+			continue
+		}
+		// User-space bounding box of the control points.
+		ux0, uy0 := s.pts[0].x, s.pts[0].y
+		ux1, uy1 := ux0, uy0
+		for _, p := range s.pts[1:] {
+			if p.x < ux0 {
+				ux0 = p.x
+			}
+			if p.x > ux1 {
+				ux1 = p.x
+			}
+			if p.y < uy0 {
+				uy0 = p.y
+			}
+			if p.y > uy1 {
+				uy1 = p.y
+			}
+		}
+		// An affine map takes a rectangle's extremes at its corners.
+		cx0, cy0 := m.Apply(ux0, uy0)
+		cx1, cy1 := cx0, cy0
+		for _, q := range [3][2]float64{{ux1, uy0}, {ux0, uy1}, {ux1, uy1}} {
+			x, y := m.Apply(q[0], q[1])
+			if x < cx0 {
+				cx0 = x
+			}
+			if x > cx1 {
+				cx1 = x
+			}
+			if y < cy0 {
+				cy0 = y
+			}
+			if y > cy1 {
+				cy1 = y
+			}
+		}
+		// Strokes grow by half the line width; be conservative and pad
+		// by it plus antialiasing for both fills and strokes.
+		pad := c.lineW*m.scaleFactor()*0.5 + 2
+		if cx1+pad < float64(clip.X0) || cx0-pad > float64(clip.X1) ||
+			cy1+pad < float64(clip.Y0) || cy0-pad > float64(clip.Y1) {
 			continue
 		}
 		ns := subpath{pts: make([]pt, len(s.pts)), closed: s.closed}
@@ -71,7 +120,8 @@ func strokeOutline(subs []subpath, w float64) []subpath {
 		n := 6
 		for i := 0; i <= n; i++ {
 			a := a0 + math.Pi*float64(i)/float64(n)
-			fan.pts = append(fan.pts, pt{cx + math.Cos(a)*hw, cy + math.Sin(a)*hw})
+			sn, cs := fastSinCos(a)
+			fan.pts = append(fan.pts, pt{cx + cs*hw, cy + sn*hw})
 		}
 		out = append(out, fan)
 	}
@@ -101,9 +151,29 @@ func strokeOutline(subs []subpath, w float64) []subpath {
 				{a.x - nx, a.y - ny},
 			}})
 			ang := math.Atan2(dy, dx)
-			// caps at both ends of every segment; the union fill dedupes them
-			emitCap(b.x, b.y, ang-math.Pi/2)
-			emitCap(a.x, a.y, ang+math.Pi/2)
+			// Round joins: at an interior vertex the two adjacent capsules
+			// already overlap; the fan is only needed when the direction
+			// changes enough to open a notch — and always at the ends of
+			// an open subpath, where the cap is the visible round end.
+			interior := s.closed || (i > 0 && i < n-1)
+			sharp := true
+			if interior && lim > 1 {
+				pa := pts[(i-1+n)%n]
+				pdx, pdy := a.x-pa.x, a.y-pa.y
+				pl := math.Hypot(pdx, pdy)
+				if pl > 1e-6 {
+					cosv := (pdx*dx + pdy*dy) / (pl * l)
+					sharp = cosv < 0.94 // ~20 degrees
+				}
+			}
+			if !interior || sharp {
+				emitCap(b.x, b.y, ang-math.Pi/2)
+				emitCap(a.x, a.y, ang+math.Pi/2)
+			} else {
+				// Gentle interior joint: one fan at the shared vertex
+				// covers the small notch.
+				emitCap(a.x, a.y, ang+math.Pi/2)
+			}
 		}
 	}
 	return out
@@ -131,46 +201,92 @@ type xing struct {
 // rasterize fills the sw×sh mask (ss cells, origin x0,y0 in device pixels)
 // with the coverage of subs (ss coordinates), nonzero winding, subpaths
 // unioned.
+// rasterize fills the coverage bitmap with the non-zero winding rule.
+// Edges are bucketed per scanline once, so a row costs its active edges
+// instead of every edge of every subpath — the difference between a
+// garland wire over a strip of the screen and the whole wire.
 func rasterize(mask []uint8, sw, sh, x0, y0 int, subs []subpath) {
 	sx0 := float64(x0 * ss)
 	sy0 := float64(y0 * ss)
-	buf := make([]xing, 0, 64)
-	for sy := 0; sy < sh; sy++ {
-		yline := sy0 + float64(sy) + 0.5
-		buf = buf[:0]
-		for si := range subs {
-			s := &subs[si]
-			pts := s.pts
-			n := len(pts)
-			for i := 0; i < n; i++ {
-				if !s.closed && i == n-1 {
-					break
-				}
-				a := pts[i]
-				b := pts[(i+1)%n]
-				if a.y == b.y {
-					continue
-				}
-				lo, hi := a.y, b.y
-				if lo > hi {
-					lo, hi = hi, lo
-				}
-				if yline < lo || yline >= hi {
-					continue
-				}
-				t := (yline - a.y) / (b.y - a.y)
-				x := a.x + t*(b.x-a.x)
-				d := 1
-				if b.y < a.y {
-					d = -1
-				}
-				buf = append(buf, xing{x, d})
+
+	// Bucket every non-horizontal edge by its first scanline. Edges are
+	// kept as x-at-first-line, inverse slope and direction; a row advances
+	// the bucket's edges by their inverse slope.
+	type edge struct {
+		x     float64 // x at the current scanline
+		dxdy  float64 // x advance per scanline
+		until int     // first scanline the edge no longer covers
+		d     int8
+	}
+	buckets := make([][]edge, sh)
+	for si := range subs {
+		s := &subs[si]
+		pts := s.pts
+		n := len(pts)
+		for i := 0; i < n; i++ {
+			if !s.closed && i == n-1 {
+				break
 			}
+			a := pts[i]
+			b := pts[(i+1)%n]
+			if a.y == b.y {
+				continue
+			}
+			// Scanline centers sy0+sy+0.5; the edge covers rows sy where
+			// lo <= center < hi.
+			lo, hi := a.y, b.y
+			dir := int8(1)
+			if lo > hi {
+				lo, hi = hi, lo
+				dir = -1
+			}
+			first := int(math.Ceil(lo - sy0 - 0.5))
+			last := int(math.Ceil(hi - sy0 - 0.5)) // exclusive
+			if first < 0 {
+				first = 0
+			}
+			if last > sh {
+				last = sh
+			}
+			if first >= last {
+				continue
+			}
+			inv := (b.x - a.x) / (b.y - a.y)
+			xstart := a.x + (sy0+float64(first)+0.5-a.y)*inv
+			buckets[first] = append(buckets[first], edge{x: xstart, dxdy: inv, until: last, d: dir})
 		}
+	}
+
+	buf := make([]xing, 0, 64)
+	active := make([]edge, 0, 64)
+	for sy := 0; sy < sh; sy++ {
+		active = append(active, buckets[sy]...)
+		buf = buf[:0]
+		// Collect the crossings of this row and retire finished edges.
+		kept := active[:0]
+		for _, e := range active {
+			if sy >= e.until {
+				continue
+			}
+			buf = append(buf, xing{e.x, int(e.d)})
+			kept = append(kept, e)
+		}
+		active = kept
 		if len(buf) == 0 {
 			continue
 		}
-		sort.Slice(buf, func(i, j int) bool { return buf[i].x < buf[j].x })
+		// The crossings arrive nearly in x order: edges keep their order
+		// along most scanlines, so a linear insertion sort beats the
+		// reflection-driven generic one many times over.
+		for i := 1; i < len(buf); i++ {
+			v := buf[i]
+			j := i - 1
+			for j >= 0 && buf[j].x > v.x {
+				buf[j+1] = buf[j]
+				j--
+			}
+			buf[j+1] = v
+		}
 		row := mask[sy*sw:]
 		wind := 0
 		for i := 0; i < len(buf); {
@@ -197,12 +313,104 @@ func rasterize(mask []uint8, sw, sh, x0, y0 int, subs []subpath) {
 				}
 			}
 		}
+		// Advance the live edges to the next scanline.
+		for i := range active {
+			active[i].x += active[i].dxdy
+		}
 	}
 }
 
 // compositeMask paints through the w×h device-pixel coverage bitmap
 // backing (ss resolution sw×sh) with the given pattern.
+// compositeSolid is compositeMask specialized for a flat colour: no
+// per-pixel pattern lookup, no floating point in the inner loop. The vast
+// majority of the scene's fills are flat, so the generic path below is
+// the exception.
+func (c *Ctx) compositeSolid(mask []uint8, sw, sh, x0, y0 int, s solid) {
+	op := c.st.op
+	img := c.img
+	clipM := c.st.clip
+	w := sw / ss
+	h := sh / ss
+	// Premultiplied source channels at full coverage, in 8 bit.
+	sr := uint32(s.r*255 + 0.5)
+	sg := uint32(s.g*255 + 0.5)
+	sb := uint32(s.b*255 + 0.5)
+	sa := uint32(s.a*255 + 0.5)
+	for py := 0; py < h; py++ {
+		iy := y0 + py
+		if iy < 0 || iy >= img.H {
+			continue
+		}
+		row := img.Pix[iy*img.Stride:]
+		var crow []uint8
+		if clipM != nil {
+			crow = clipM.Pix[iy*clipM.Stride:]
+		}
+		mr0 := mask[py*ss*sw:]
+		mr1 := mask[(py*ss+1)*sw:]
+		mr2 := mask[(py*ss+2)*sw:]
+		for px := 0; px < w; px++ {
+			ix := x0 + px
+			if ix < 0 || ix >= img.W {
+				continue
+			}
+			base := px * ss
+			// The coverage cells are binary; count them without branches.
+			cov := uint32(mr0[base]) + uint32(mr0[base+1]) + uint32(mr0[base+2]) +
+				uint32(mr1[base]) + uint32(mr1[base+1]) + uint32(mr1[base+2]) +
+				uint32(mr2[base]) + uint32(mr2[base+1]) + uint32(mr2[base+2])
+			if cov == 0 {
+				continue
+			}
+			// Coverage in ninths. Scale the source by it.
+			kr := sr * cov
+			kg := sg * uint32(cov)
+			kb := sb * uint32(cov)
+			ka := sa * uint32(cov)
+			// 9*255 = 2295. Effective alpha in 0..255 for the dst scale:
+			ia := uint32(2295) - ka
+			if clipM != nil {
+				cv := uint32(crow[ix*4+3])
+				if cv == 0 {
+					continue
+				}
+				kr = kr * cv / 255
+				kg = kg * cv / 255
+				kb = kb * cv / 255
+				ka = ka * cv / 255
+				ia = 2295 - ka
+			}
+			off := ix * 4
+			if op == Add {
+				add := func(d, s uint32) uint8 {
+					v := uint32(d) + s/9
+					if v > 255 {
+						v = 255
+					}
+					return uint8(v)
+				}
+				row[off] = add(uint32(row[off]), kr)
+				row[off+1] = add(uint32(row[off+1]), kg)
+				row[off+2] = add(uint32(row[off+2]), kb)
+				row[off+3] = add(uint32(row[off+3]), ka)
+			} else {
+				// out = src + dst*(1-a) with everything in units of
+				// (1/9)·(1/255): (kr + row*ia/255) / 9, rounding.
+				row[off] = uint8((kr*255 + uint32(row[off])*ia + 1147) / 2295)
+				row[off+1] = uint8((kg*255 + uint32(row[off+1])*ia + 1147) / 2295)
+				row[off+2] = uint8((kb*255 + uint32(row[off+2])*ia + 1147) / 2295)
+				row[off+3] = uint8((ka*255 + uint32(row[off+3])*ia + 1147) / 2295)
+			}
+		}
+	}
+}
+
 func (c *Ctx) compositeMask(mask []uint8, sw, sh, x0, y0 int, pat Pattern) {
+	if s, ok := pat.(solid); ok {
+		c.compositeSolid(mask, sw, sh, x0, y0, s)
+		return
+	}
 	inv := c.st.m.Invert()
 	op := c.st.op
 	img := c.img

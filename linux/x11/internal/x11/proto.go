@@ -228,6 +228,11 @@ const (
 	AtomString   uint32 = 31
 	AtomCardinal uint32 = 6
 	AtomPixmap   uint32 = 20
+
+	// AtomNone is the type of an unset property; AtomAny is the type
+	// filter of GetProperty that accepts everything.
+	AtomNone uint32 = 0
+	AtomAny  uint32 = 0
 )
 
 // ConfigureWindow value-mask bits.
@@ -249,6 +254,11 @@ type Rect struct {
 
 // Event type codes (core).
 const (
+	KeyPress         = 2
+	KeyRelease       = 3
+	ButtonPress      = 4
+	ButtonRelease    = 5
+	MotionNotify     = 6
 	Expose           = 12
 	VisibilityNotify = 15
 	DestroyNotify    = 16
@@ -259,6 +269,71 @@ const (
 	CirculateNotify  = 22
 	ClientMessage    = 32
 )
+
+// GrabMode values (GrabPointer).
+const (
+	GrabModeSync  byte = 0
+	GrabModeAsync byte = 1
+)
+
+// GrabPointer status codes.
+const (
+	GrabSuccess     byte = 0
+	GrabAlreadyGrab byte = 1
+	GrabFrozen      byte = 4
+)
+
+// CurrentTime is the timestamp that means "now".
+const CurrentTime uint32 = 0
+
+// GrabPointer grabs the pointer for ownerEvents to the given window.
+func (c *Conn) GrabPointer(win uint32, ownerEvents bool, eventMask uint32, confineTo uint32, cursor uint32, time uint32) (byte, error) {
+	r := newReq(26, 5)
+	if ownerEvents {
+		r.u8(1, 1)
+	}
+	r.u32(4, win)
+	r.u16(8, uint16(eventMask))
+	r.u8(10, GrabModeAsync) // pointer
+	r.u8(11, GrabModeAsync) // keyboard
+	r.u32(12, confineTo)
+	r.u32(16, cursor)
+	r.u32(20, time)
+	rep, err := c.roundTrip(r.bytes())
+	if err != nil {
+		return GrabFrozen, err
+	}
+	return rep[1], nil
+}
+
+// UngrabPointer releases a pointer grab.
+func (c *Conn) UngrabPointer(time uint32) error {
+	r := newReq(27, 1)
+	r.u32(4, time)
+	return c.send(r.bytes())
+}
+
+// QueryPointer reads the pointer position relative to win.
+func (c *Conn) QueryPointer(win uint32) (x, y, rootX, rootY int16, err error) {
+	r := newReq(38, 1)
+	r.u32(4, win)
+	rep, err := c.roundTrip(r.bytes())
+	if err != nil {
+		return 0, 0, 0, 0, err
+	}
+	return int16(le.Uint16(rep[12:])), int16(le.Uint16(rep[14:])),
+		int16(le.Uint16(rep[8:])), int16(le.Uint16(rep[10:])), nil
+}
+
+// ButtonEvent dissects a ButtonPress/ButtonRelease/MotionNotify event:
+// window it was delivered to, position in it, button (0 for motion) and
+// the modifier/button state.
+func ButtonEvent(b []byte) (win uint32, x, y int16, detail byte, state uint16) {
+	if len(b) < 30 {
+		return 0, 0, 0, 0, 0
+	}
+	return le.Uint32(b[12:]), int16(le.Uint16(b[24:])), int16(le.Uint16(b[26:])), b[1], le.Uint16(b[28:])
+}
 
 // --- core requests ---------------------------------------------------------
 
@@ -360,12 +435,13 @@ func (c *Conn) GetGeometry(drawable uint32) (Geometry, error) {
 	if err != nil {
 		return g, err
 	}
+	// The depth is the reply's second byte (right after the type).
 	g.X = int16(le.Uint16(rep[12:]))
 	g.Y = int16(le.Uint16(rep[14:]))
 	g.Width = le.Uint16(rep[16:])
 	g.Height = le.Uint16(rep[18:])
 	g.Border = le.Uint16(rep[20:])
-	g.Depth = rep[21]
+	g.Depth = rep[1]
 	return g, nil
 }
 
@@ -385,13 +461,15 @@ func (c *Conn) QueryTree(wid uint32) (children []uint32, err error) {
 	return
 }
 
-// InternAtom returns the atom for a name, creating it if needed.
-func (c *Conn) InternAtom(name string) (uint32, error) {
+// internAtom implements InternAtom and LookupAtom.
+func (c *Conn) internAtom(name string, onlyIfExists bool) (uint32, error) {
 	// The request is 2 + (n+p)/4 words long: the 4-byte header, the nbytes
 	// field plus 2 bytes of padding, then the padded name. newReq counts the
 	// words after the header.
 	r := newReq(16, 1+pad4(len(name))/4)
-	r.u8(1, 0) // only-if-exists = false
+	if onlyIfExists {
+		r.u8(1, 1)
+	}
 	r.u16(4, uint16(len(name)))
 	copy(r.b[8:], name)
 	r.mark(8, pad4(len(name)))
@@ -400,6 +478,72 @@ func (c *Conn) InternAtom(name string) (uint32, error) {
 		return 0, err
 	}
 	return le.Uint32(rep[8:]), nil
+}
+
+// InternAtom returns the atom for a name, creating it if needed.
+func (c *Conn) InternAtom(name string) (uint32, error) {
+	return c.internAtom(name, false)
+}
+
+// LookupAtom returns the atom for a name, or 0 when no atom with that name
+// exists yet. Unlike InternAtom it does not create one, so a client that is
+// only interested in what a window manager defines never pollutes the
+// server's atom table on its own.
+func (c *Conn) LookupAtom(name string) (uint32, error) {
+	return c.internAtom(name, true)
+}
+
+// Property is the value of a window property.
+type Property struct {
+	// Type is the property's type atom (AtomNone when the property is
+	// unset: Data is empty then).
+	Type uint32
+	// Format is 8, 16 or 32: the size of one element of Data in bits.
+	Format byte
+	// Data is the raw little-endian content, a whole number of elements.
+	Data []byte
+}
+
+// GetProperty reads a property of a window (core request 20). A type of
+// AtomAny accepts every type; a property that is not set yields a Property
+// with Type AtomNone and no error.
+func (c *Conn) GetProperty(wid, property, typ uint32, longLength uint32) (*Property, error) {
+	r := newReq(20, 5)
+	r.u8(1, 0) // delete = false
+	r.u32(4, wid)
+	r.u32(8, property)
+	r.u32(12, typ)
+	r.u32(16, 0) // longOffset
+	r.u32(20, longLength)
+	rep, err := c.roundTrip(r.bytes())
+	if err != nil {
+		return nil, err
+	}
+	n := int(le.Uint32(rep[16:]))
+	p := &Property{Type: le.Uint32(rep[8:]), Format: rep[1]}
+	bytesPerUnit := int(p.Format / 8)
+	if p.Format != 0 && bytesPerUnit > 0 && len(rep)-32 >= n*bytesPerUnit {
+		p.Data = rep[32 : 32+n*bytesPerUnit]
+	}
+	return p, nil
+}
+
+// TranslateCoordinates converts a position in the coordinate system of src
+// into the coordinate system of dst (core request 40); sameScreen is false
+// when the two windows live on different screens, in which case the answer
+// is meaningless.
+func (c *Conn) TranslateCoordinates(src, dst uint32, x, y int) (dstX, dstY int, sameScreen bool, err error) {
+	r := newReq(40, 3)
+	r.u32(4, src)
+	r.u32(8, dst)
+	r.i16(12, int16(x))
+	r.i16(14, int16(y))
+	rep, err := c.roundTrip(r.bytes())
+	if err != nil {
+		return 0, 0, false, err
+	}
+	// Reply: type@0, same-screen@1, child@8, x@12, y@14.
+	return int(int16(le.Uint16(rep[12:]))), int(int16(le.Uint16(rep[14:]))), rep[1] != 0, nil
 }
 
 // ChangeProperty replaces a property on a window. format is 8/16/32 and

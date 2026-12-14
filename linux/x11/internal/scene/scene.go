@@ -117,6 +117,7 @@ type Scene struct {
 	windowInfo             []WindowInfo
 	appliedOrder           []int
 	lastPollSig            string
+	dmg                    *damage
 }
 
 // NewScene creates a scene.
@@ -516,6 +517,7 @@ func (s *Scene) SetFullscreen(fullscreen bool) {
 	s.Ground.ResetCaps()
 	s.Festive.SetFullscreen(fullscreen)
 	s.Buddies.SetFullscreen(fullscreen)
+	s.Invalidate()
 }
 
 // releasePile: the snow of a pile goes — the resting balls drop with the
@@ -736,6 +738,7 @@ func (s *Scene) Step(dt float64) {
 	}
 	s.Particles.Step(dt)
 	s.Festive.StepLate(dt)
+	s.collectDamage()
 }
 
 // Draw draws everything except the falling flakes (the renderer draws
@@ -767,4 +770,23 @@ func (s *Scene) Draw(cr *vec.Ctx) {
 	if !fs {
 		s.Festive.DrawPlows(cr)
 	}
+}
+
+// SyncFlakes sizes and configures the falling-flake simulation from the
+// scene's settings and size. Call it after creating or resizing the scene
+// and after ApplySettings. The CrystalChance override, when the caller
+// sets it on the Sim directly (the X11 app's flake styles), is left alone.
+func (s *Scene) SyncFlakes() {
+	S := s.Settings
+	sim := s.Flakes
+	sim.Resize(int(s.Width), int(s.Height))
+	target := int(math.Round(float64(S.EffectiveTargetFlakes) * ScaleForArea(s.Width, s.Height)))
+	sim.Configure(SimConfig{
+		Intensity: S.Intensity, HasIntensity: true,
+		FlakeScale: S.FlakeSizeScale, HasScale: true,
+		Wind: S.WindBias, HasWind: true,
+		Sway: S.Sway, HasSway: true,
+		Prefill: true, HasPrefill: true,
+		Count: target, HasCount: true,
+	})
 }

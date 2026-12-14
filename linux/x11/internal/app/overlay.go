@@ -5,8 +5,10 @@ import (
 	"log"
 	"math/bits"
 
+	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/config"
 	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/display"
-	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/snow"
+	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/scene"
+	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/winlist"
 	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/x11"
 )
 
@@ -19,7 +21,7 @@ const (
 // pixelLayout describes how to write a pixel of a visual. Only visuals
 // whose colour components are whole bytes are supported: every common
 // 24-bit and 32-bit TrueColor visual qualifies.
-func pixelLayout(v *x11.Visual) (lay snow.PixelLayout, ok bool) {
+func pixelLayout(v *x11.Visual) (lay PixelLayout, ok bool) {
 	masks := [3]uint32{v.BlueMask, v.GreenMask, v.RedMask}
 	offsets := [3]int{}
 	used := uint32(0)
@@ -33,7 +35,7 @@ func pixelLayout(v *x11.Visual) (lay snow.PixelLayout, ok bool) {
 		offsets[i] = int(shift / 8)
 		used |= m
 	}
-	lay = snow.PixelLayout{OB: offsets[0], OG: offsets[1], OR: offsets[2], OA: -1}
+	lay = PixelLayout{OB: offsets[0], OG: offsets[1], OR: offsets[2], OA: -1}
 	rest := ^used & 0xFFFFFFFF
 	switch {
 	case rest == 0:
@@ -60,7 +62,7 @@ func findVisual(scr *x11.Screen, id uint32) *x11.Visual {
 
 // argbVisual returns a 32-bit visual with an alpha channel, if the server
 // has one for the screen (the Composite extension adds one).
-func argbVisual(scr *x11.Screen, setup *x11.Setup) (vis *x11.Visual, lay snow.PixelLayout, ok bool) {
+func argbVisual(scr *x11.Screen, setup *x11.Setup) (vis *x11.Visual, lay PixelLayout, ok bool) {
 	f, ok := setup.Format(32)
 	if !ok || f.BPP != 32 {
 		return nil, lay, false
@@ -84,10 +86,10 @@ func argbVisual(scr *x11.Screen, setup *x11.Setup) (vis *x11.Visual, lay snow.Pi
 }
 
 // rootVisual returns the root visual's pixel layout.
-func rootLayout(scr *x11.Screen, setup *x11.Setup) (snow.PixelLayout, error) {
+func rootLayout(scr *x11.Screen, setup *x11.Setup) (PixelLayout, error) {
 	v := findVisual(scr, scr.RootVisual)
 	if v == nil {
-		return snow.PixelLayout{}, errNoVisual
+		return PixelLayout{}, errNoVisual
 	}
 	lay, ok := pixelLayout(v)
 	if !ok {
@@ -109,7 +111,9 @@ type errString string
 
 func (e errString) Error() string { return string(e) }
 
-// overlay is one always-on-top, click-through window: one per display.
+// overlay is one always-on-top window: one per display. Input reaches it
+// only inside the hit regions of the interactive scene objects (buddies,
+// snowballs, gifts); everything else clicks through.
 type overlay struct {
 	a     *App
 	info  display.Info
@@ -119,19 +123,26 @@ type overlay struct {
 	w, h  int
 	depth byte
 	argb  bool
-	lay   snow.PixelLayout
+	lay   PixelLayout
 
 	copyGC, clearGC, tileGC uint32
 	bgPix                   uint32
 	cmap                    uint32 // colormap of the 32-bit visual (ARGB mode)
 
-	sim        *snow.Sim
-	ren        *snow.Renderer
+	sc         *scene.Scene
+	sr         *sceneRender
 	snap       *snapshot
-	frame      *snow.Frame
-	rects      []x11.Rect // scratch for protocol requests
-	shown      bool       // snow is currently on screen
-	snapBroken bool       // background refresh gave up
+	wins       []winlist.Window // the screen inventory's share of this monitor
+	fullscreen bool             // a fullscreen window covers the monitor
+	frame      []Rect           // the rectangles pushed last frame
+	content    []Rect           // the bounding-shape rectangles on screen (shape mode)
+	inRects    []Rect           // the input-shape rectangles on screen
+	xrects     []x11.Rect       // scratch for protocol requests
+	shown      bool             // snow is currently on screen
+	shapeSet   bool             // ARGB: the static full bounding shape was set
+	hidden     bool             // fullscreen window and the user hides the snow
+	dragging   bool             // a scene object is being dragged
+	snapBroken bool             // background refresh gave up
 }
 
 // newOverlay creates the window for a display and captures its background.
@@ -166,21 +177,20 @@ func (a *App) newOverlay(info display.Info, seed int64) (*overlay, error) {
 	}
 	o.win = win
 	v := &x11.Values{}
-	// No window background, on purpose. The bounding shape grows with every
-	// frame, and the X server repaints a window's background over whatever
-	// was just exposed; above 25 rectangles it takes their bounding box
-	// (miWindowExposures), which is most of the screen. With a background,
-	// every flake would be erased once per frame and reappear only once its
-	// pixels arrived: a flicker at the best of times, an empty screen for
-	// seconds when the machine is busy. Nothing needs the background, as
-	// push repaints the whole area inside the shape in every frame.
+	// No window background, on purpose. The server repaints a window's
+	// background over whatever was just exposed, and with the shape dancing
+	// of a snow overlay that is most of the screen once per frame: a flicker
+	// at the best of times, an empty screen for seconds when the machine is
+	// busy. Every pixel inside the shape is painted by the frames instead.
 	v.Set(x11.CWBackPixmap, 0) // None
 	v.Set(x11.CWBorderPixel, 0)
 	v.Set(x11.CWOverrideRedirect, 1)
 	// Exposure events are not selected either: they are not handled, and a
 	// client that asks for them makes the server coalesce exposed regions
-	// into their bounding box (see above).
-	v.Set(x11.CWEventMask, x11.EventMaskVisibilityChange|x11.EventMaskStructureNotify)
+	// into their bounding box (see above). Button and motion events are for
+	// dragging the scene's interactive objects.
+	v.Set(x11.CWEventMask, x11.EventMaskVisibilityChange|x11.EventMaskStructureNotify|
+		x11.EventMaskButtonPress|x11.EventMaskButtonRelease|x11.EventMaskButtonMotion)
 	if o.argb {
 		// A 32-bit visual needs its own colormap; the default one belongs
 		// to the root visual and would make CreateWindow fail (BadMatch).
@@ -198,16 +208,21 @@ func (a *App) newOverlay(info display.Info, seed int64) (*overlay, error) {
 		x11.ClassInputOutput, vis, v); err != nil {
 		return nil, err
 	}
-	// Click-through: the window has no input shape at all.
+	// Click-through everywhere: the hit regions of the scene's interactive
+	// objects are set frame by frame. The window starts with none.
 	a.c.ShapeRectangles(win, x11.ShapeInput, x11.ShapeSet, 0, 0, nil, x11.ShapeUnsorted)
-	// Nothing shows until the first frame. The content of a new window is
-	// undefined (a compositor gives an ARGB window a fresh pixmap when it
-	// redirects it), and the shape alone decides what is visible.
-	a.c.ShapeRectangles(win, x11.ShapeBounding, x11.ShapeSet, 0, 0, nil, x11.ShapeUnsorted)
+	if !o.argb {
+		// Shape mode: nothing shows until the first frame. The content of a
+		// new window is undefined and the shape alone decides what is visible.
+		// (In ARGB mode the bounding shape stays the whole window, see push.)
+		a.c.ShapeRectangles(win, x11.ShapeBounding, x11.ShapeSet, 0, 0, nil, x11.ShapeUnsorted)
+	}
 	a.setProperties(win)
 
-	o.ren = snow.NewRenderer(o.w, o.h, o.lay, !o.argb)
-	o.sim = snow.New(o.params(), a.cfg.Style, seed)
+	o.sr = newSceneRender(o.w, o.h, o.lay, !o.argb)
+	o.sc = scene.NewScene(info.Screen, float64(o.w), float64(o.h), a.settings, uint32(seed))
+	o.sc.SyncFlakes()
+	o.applyFlakeStyle()
 
 	gcv := &x11.Values{}
 	gcv.Set(x11.GCFunction, x11.GXcopy)
@@ -243,14 +258,14 @@ func (a *App) newGC(drawable uint32, v *x11.Values) (uint32, error) {
 
 // initShapeMode prepares the background snapshot of shape mode: it
 // captures the display and uploads the snapshot into a pixmap that the
-// erase step of every frame copies over the flakes' old positions.
+// erase step of every frame copies over the snow's old positions.
 func (o *overlay) initShapeMode() error {
 	if o.snap == nil {
-		o.snap = newSnapshot(o.a.c, o.scr.Root, o.x, o.y, o.w, o.h, o.ren)
+		o.snap = newSnapshot(o.a.c, o.scr.Root, o.x, o.y, o.w, o.h, o.lay)
 	} else {
-		o.snap.resize(o.x, o.y, o.w, o.h, o.ren.Background())
+		o.snap.resize(o.x, o.y, o.w, o.h)
 	}
-	if err := o.snap.captureAll(); err != nil {
+	if err := o.snap.captureAll(o.sr.bg); err != nil {
 		return err
 	}
 	pix, err := o.a.c.NewID()
@@ -261,12 +276,11 @@ func (o *overlay) initShapeMode() error {
 	if err := o.a.c.CreatePixmap(pix, o.scr.Root, uint16(o.w), uint16(o.h), o.scr.RootDepth); err != nil {
 		return err
 	}
-	bg := o.ren.Background()
 	gc, err := o.a.newGC(pix, &x11.Values{})
 	if err != nil {
 		return err
 	}
-	img := &x11.Image{Width: o.w, Height: o.h, Depth: o.scr.RootDepth, Data: bg, Stride: o.w * 4}
+	img := &x11.Image{Width: o.w, Height: o.h, Depth: o.scr.RootDepth, Data: o.bgUpload(), Stride: o.w * 4}
 	err = o.a.c.PutImage(pix, gc, 0, 0, img)
 	if ferr := o.a.c.FreeGC(gc); err == nil {
 		err = ferr
@@ -284,6 +298,14 @@ func (o *overlay) initShapeMode() error {
 		return err
 	}
 	return nil
+}
+
+// bgUpload converts the RGBA background snapshot into the window's pixel
+// layout for the erase pixmap. Allocates once per shape-mode init.
+func (o *overlay) bgUpload() []byte {
+	out := make([]byte, o.w*o.h*4)
+	convertLayout(out, o.sr.bg, o.w*o.h, &o.lay)
+	return out
 }
 
 // setProperties marks the window as a dock so that compositors do not
@@ -305,93 +327,222 @@ func (a *App) setProperties(win uint32) {
 	}
 }
 
-// params returns the simulation settings for this display.
-func (o *overlay) params() snow.Params {
-	return o.a.params(o.info)
+// applyFlakeStyle sets the flake kind mix of the --style setting: "soft"
+// drops the sparkling crystals, "crystal" makes every flake one, "mixed"
+// is the layered default of the macOS app.
+func (o *overlay) applyFlakeStyle() {
+	sim := o.sc.Flakes
+	switch o.a.cfg.Style {
+	case config.StyleSoft:
+		sim.CrystalChance = [3]float64{0, 0, 0}
+		sim.HasCrystalChance = true
+	case config.StyleCrystal:
+		sim.CrystalChance = [3]float64{0.75, 0.75, 0.75}
+		sim.HasCrystalChance = true
+	default:
+		sim.HasCrystalChance = false
+	}
+	sim.Refresh()
 }
 
-// push draws the current frame. The X server may run other clients'
-// requests between any two of ours, so the steps are ordered such that
-// no intermediate state shows less snow than the frame before:
+// convertLayout rewrites n RGBA pixels into the window layout.
+func convertLayout(dst, src []byte, n int, l *PixelLayout) {
+	for i := 0; i < n; i++ {
+		s := src[i*4:]
+		d := dst[i*4:]
+		d[l.OB] = s[2]
+		d[l.OG] = s[1]
+		d[l.OR] = s[0]
+		if l.OA >= 0 {
+			d[l.OA] = s[3]
+		}
+	}
+}
+
+// push draws the current frame: the damaged rectangles are repainted —
+// the scene framebuffer inside them, the falling flakes on top — and
+// uploaded. Nothing outside the damage is touched: the window keeps its
+// pixels, which are still right.
 //
-//  1. the bounding shape grows to the old and the new regions together;
-//  2. the new regions are drawn, over the pixels of the old ones;
-//  3. only the parts of the old regions the new ones do not cover are
-//     cleared (ARGB mode) or restored from the background (shape mode);
-//  4. the bounding shape shrinks to the new regions.
-//
-// Uploading the new regions before clearing keeps the pixels outside the
-// flakes right as well: a region that becomes visible again never shows a
-// flake from an earlier frame while its pixels are still on the way.
-//
-// The window has no background, so the parts the shape grows into show
-// what was drawn there before (the desktop, in shape mode) until the new
-// pixels arrive, instead of being repainted by the server.
+// Shape mode (no compositor) updates the bounding shape to exactly what is
+// visible, growing it before the upload and shrinking it after, so no
+// intermediate state shows less snow than the frame before. In ARGB mode
+// the bounding shape never moves: it is the whole window, set once —
+// per-frame shape validation in the X server is expensive (NVIDIA drivers
+// in particular), while the compositor composites alpha transparency for
+// free. In both modes the INPUT shape covers only the interactive objects.
 func (o *overlay) push() error {
-	fr := o.ren.Layout(o.sim.Flakes(), o.a.maxRects)
-	o.frame = fr
-	o.rects = o.appendXRects(o.rects[:0], fr.Old)
-	o.rects = o.appendXRects(o.rects, fr.Rects)
-	o.a.c.ShapeRectangles(o.win, x11.ShapeBounding, x11.ShapeSet, 0, 0, o.rects, x11.ShapeUnsorted)
-	flakes := o.sim.Flakes()
-	for i, rc := range fr.Rects {
-		pix, w, h := o.ren.Draw(i, flakes)
+	if o.hidden {
+		return nil
+	}
+	rects := o.sr.frame(o.sc, o.a.maxRects)
+
+	if o.argb && !o.shapeSet {
+		// The whole window, once. Shape validation is per-update cost, and
+		// alpha already makes the empty parts invisible.
+		o.a.c.ShapeRectangles(o.win, x11.ShapeBounding, x11.ShapeSet, 0, 0,
+			[]x11.Rect{{X: 0, Y: 0, Width: uint16(o.w), Height: uint16(o.h)}}, x11.ShapeUnsorted)
+		o.shapeSet = true
+	}
+
+	var content []Rect
+	if !o.argb {
+		content = o.sr.contentRects(o.sc, o.a.maxRects)
+		if !rectsEqual(content, o.content) {
+			// Grow the shape first: the new parts of it get their pixels
+			// below, in this same frame.
+			o.setShape(unionMerged(o, content, o.content))
+		}
+	}
+
+	for _, rc := range rects {
+		pix, w, h := o.sr.drawRect(o.sc, rc)
 		if err := o.a.tr.put(o.win, o.copyGC, rc.X0, rc.Y0, o.depth, pix, w, h); err != nil {
 			return err
 		}
 	}
-	if erase := o.ren.Erase(); len(erase) > 0 {
-		o.rects = o.appendXRects(o.rects[:0], erase)
-		if o.argb {
-			o.a.c.PolyFillRectangle(o.win, o.clearGC, o.rects)
-		} else {
-			o.a.c.PolyFillRectangle(o.win, o.tileGC, o.rects)
-		}
+
+	if !o.argb && !rectsEqual(content, o.content) {
+		o.setShape(content)
+		o.content = copyRects(o.content, content)
 	}
-	o.setXRects(fr.Rects)
-	o.a.c.ShapeRectangles(o.win, x11.ShapeBounding, x11.ShapeSet, 0, 0, o.rects, x11.ShapeUnsorted)
 	if o.snap != nil {
-		o.snap.update(fr.Old, fr.Rects)
+		o.snap.update(o.frame, rects)
 	}
-	o.shown = len(fr.Rects) > 0
+	o.frame = copyRects(o.frame, rects)
+	o.shown = len(rects) > 0 || len(content) > 0
+	o.updateInputShape()
 	return nil
 }
 
-// appendXRects converts snow rectangles into protocol rectangles.
-func (o *overlay) appendXRects(dst []x11.Rect, src []snow.Rect) []x11.Rect {
+// setShape sets the bounding shape in shape mode.
+func (o *overlay) setShape(rects []Rect) {
+	o.xrects = appendXRects(o.xrects[:0], rects)
+	o.a.c.ShapeRectangles(o.win, x11.ShapeBounding, x11.ShapeSet, 0, 0, o.xrects, x11.ShapeUnsorted)
+}
+
+// unionMerged merges the union of two rect lists to the overlay's cap.
+func unionMerged(o *overlay, a, b []Rect) []Rect {
+	both := make([]Rect, 0, len(a)+len(b))
+	both = append(both, a...)
+	both = append(both, b...)
+	if len(both) == 0 {
+		return nil
+	}
+	m := o.sr.merger.mergeDown(both, o.a.maxRects)
+	out := make([]Rect, len(m))
+	copy(out, m)
+	return out
+}
+
+// rectsEqual compares two rectangle lists exactly.
+func rectsEqual(a, b []Rect) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// copyRects copies src into dst, growing dst when needed.
+func copyRects(dst, src []Rect) []Rect {
+	if cap(dst) < len(src) {
+		dst = make([]Rect, len(src)+64)
+	}
+	dst = dst[:len(src)]
+	copy(dst, src)
+	return dst
+}
+
+// appendXRects converts rectangles into protocol rectangles.
+func appendXRects(dst []x11.Rect, src []Rect) []x11.Rect {
 	for _, r := range src {
-		dst = append(dst, x11.Rect{X: int16(r.X0), Y: int16(r.Y0), Width: uint16(r.W()), Height: uint16(r.H())})
+		dst = append(dst, x11.Rect{X: int16(r.X0), Y: int16(r.Y0), Width: uint16(r.X1 - r.X0), Height: uint16(r.Y1 - r.Y0)})
 	}
 	return dst
 }
 
-// setXRects converts snow rectangles into protocol rectangles.
-func (o *overlay) setXRects(src []snow.Rect) {
-	if cap(o.rects) < len(src) {
-		o.rects = make([]x11.Rect, len(src)+64)
+// maxInputRects caps the input shape: every rectangle costs validation
+// time in the server, and hit regions are small and few.
+const maxInputRects = 64
+
+// updateInputShape sets the input shape to exactly the hit regions of the
+// interactive scene objects — buddies, snowballs, gifts — in window
+// coordinates. Nowhere else may input land: a leak would eat the user's
+// clicks. Called every frame; the shape is only rewritten when it changed.
+func (o *overlay) updateInputShape() {
+	var want []Rect
+	if !o.hidden && !o.a.paused && !o.a.idle {
+		hits := o.sc.HitRegions()
+		if len(hits) > 0 {
+			raw := make([]Rect, 0, len(hits))
+			for _, hr := range hits {
+				// scene coordinates (y up) → window pixels (y down)
+				x0 := int(hr.X)
+				y0 := int(o.sc.Height - (hr.Y + hr.H))
+				rc := clipRect(Rect{X0: x0, Y0: y0, X1: x0 + int(hr.W+0.999), Y1: y0 + int(hr.H+0.999)}, o.w, o.h)
+				if !rc.Empty() {
+					raw = append(raw, rc)
+				}
+			}
+			if len(raw) > 0 {
+				m := o.sr.merger.mergeDown(raw, maxInputRects)
+				want = make([]Rect, len(m))
+				copy(want, m)
+			}
+		}
 	}
-	dst := o.rects[:len(src)]
-	for i, r := range src {
-		dst[i] = x11.Rect{X: int16(r.X0), Y: int16(r.Y0), Width: uint16(r.W()), Height: uint16(r.H())}
+	if rectsEqual(want, o.inRects) {
+		return
 	}
-	o.rects = dst
+	o.xrects = appendXRects(o.xrects[:0], want)
+	o.a.c.ShapeRectangles(o.win, x11.ShapeInput, x11.ShapeSet, 0, 0, o.xrects, x11.ShapeUnsorted)
+	o.inRects = copyRects(o.inRects, want)
+}
+
+// endDrag releases a drag in progress (the overlay is cleared or going away).
+func (o *overlay) endDrag() {
+	if !o.dragging {
+		return
+	}
+	o.sc.Release(o.sc.Mouse.X, o.sc.Mouse.Y)
+	o.dragging = false
+	o.a.c.UngrabPointer(x11.CurrentTime)
 }
 
 // clear removes all snow from the display.
 func (o *overlay) clear() error {
-	if o.frame != nil && len(o.frame.Rects) > 0 {
-		// Restore the areas that are on screen right now.
-		o.setXRects(o.frame.Rects)
+	o.endDrag()
+	if o.shown || len(o.frame) > 0 {
+		// Restore everything the frames ever painted: repaint the whole
+		// window once. It happens on pause and teardown only.
+		r := []x11.Rect{{X: 0, Y: 0, Width: uint16(o.w), Height: uint16(o.h)}}
 		if o.argb {
-			o.a.c.PolyFillRectangle(o.win, o.clearGC, o.rects)
+			o.a.c.PolyFillRectangle(o.win, o.clearGC, r)
 		} else {
-			o.a.c.PolyFillRectangle(o.win, o.tileGC, o.rects)
+			o.a.c.PolyFillRectangle(o.win, o.tileGC, r)
 		}
 	}
-	o.ren.Clear()
-	o.frame = nil
+	o.frame = o.frame[:0]
+	if o.argb {
+		o.content = o.content[:0]
+	} else {
+		o.content = o.content[:0]
+		o.a.c.ShapeRectangles(o.win, x11.ShapeBounding, x11.ShapeSet, 0, 0, nil, x11.ShapeUnsorted)
+	}
+	// The input shape must never outlive the snow it belongs to.
+	o.xrects = appendXRects(o.xrects[:0], nil)
+	o.a.c.ShapeRectangles(o.win, x11.ShapeInput, x11.ShapeSet, 0, 0, nil, x11.ShapeUnsorted)
+	o.inRects = o.inRects[:0]
+	o.sr.forgetFlakes()
+	// Whatever the framebuffer still holds has to reach the window again
+	// when the snow resumes.
+	o.sc.Invalidate()
 	o.shown = false
-	o.a.c.ShapeRectangles(o.win, x11.ShapeBounding, x11.ShapeSet, 0, 0, nil, x11.ShapeUnsorted)
 	return o.a.c.Flush()
 }
 
@@ -405,9 +556,15 @@ func (o *overlay) resize(info display.Info) error {
 		return err
 	}
 	o.info, o.x, o.y, o.w, o.h = info, info.X, info.Y, info.Width, info.Height
-	o.ren.SetSize(o.w, o.h)
-	// The next frame draws into an empty shape, so the undefined content
-	// of the enlarged window never shows.
+	o.sr.setSize(o.w, o.h)
+	o.sc.Width, o.sc.Height = float64(o.w), float64(o.h)
+	o.sc.SyncFlakes()
+	o.sc.Invalidate()
+	if o.argb {
+		// The static full-window shape must follow the new size.
+		o.a.c.ShapeRectangles(o.win, x11.ShapeBounding, x11.ShapeSet, 0, 0,
+			[]x11.Rect{{X: 0, Y: 0, Width: uint16(o.w), Height: uint16(o.h)}}, x11.ShapeUnsorted)
+	}
 	if o.snap != nil {
 		// A pixmap cannot be resized: make a new background one.
 		o.a.c.FreeGC(o.tileGC)
@@ -421,14 +578,15 @@ func (o *overlay) resize(info display.Info) error {
 		[]uint32{uint32(int32(o.x)), uint32(int32(o.y)), uint32(o.w), uint32(o.h)}); err != nil {
 		return err
 	}
-	o.sim.SetParams(o.params())
 	return o.a.c.Flush()
 }
 
 // destroy removes the window and its resources.
 func (o *overlay) destroy() {
 	c := o.a.c
+	o.endDrag()
 	c.ShapeRectangles(o.win, x11.ShapeBounding, x11.ShapeSet, 0, 0, nil, x11.ShapeUnsorted)
+	c.ShapeRectangles(o.win, x11.ShapeInput, x11.ShapeSet, 0, 0, nil, x11.ShapeUnsorted)
 	c.DestroyWindow(o.win)
 	for _, gc := range []uint32{o.copyGC, o.clearGC, o.tileGC} {
 		if gc != 0 {
@@ -453,9 +611,12 @@ func (o *overlay) raise() {
 // If the background can no longer be read the snow simply keeps using the
 // last copy.
 func (o *overlay) step(dt float64) {
-	o.sim.Step(dt)
+	if o.hidden {
+		return
+	}
+	o.sc.Step(dt)
 	if o.snap != nil && !o.snapBroken {
-		if err := o.snap.refresh(); err != nil {
+		if err := o.snap.refresh(o.sr.bg); err != nil {
 			o.snapBroken = true
 			log.Printf("显示器 %s：读取桌面背景失败，雪花下方将保持启动时的画面：%v", o.info.Name, err)
 		}
@@ -469,5 +630,42 @@ func (o *overlay) report() {
 		mode = "ARGB 透明"
 	}
 	log.Printf("显示器 %s：%d×%d @ (%d, %d)，模式 %s，%d 片雪花",
-		o.info.Name, o.w, o.h, o.x, o.y, mode, o.sim.Count())
+		o.info.Name, o.w, o.h, o.x, o.y, mode, o.sc.Flakes.Count)
+}
+
+// press handles a button press at window coordinates (x, y).
+func (o *overlay) press(x, y int) {
+	sx := float64(x)
+	sy := o.sc.Height - float64(y)
+	if !o.sc.Press(sx, sy) {
+		return
+	}
+	o.dragging = true
+	// The implicit grab of the press ends with the release of the button;
+	// an explicit grab keeps motion events coming even then, so a drag
+	// survives the pointer leaving the hit rect or the monitor.
+	st, err := o.a.c.GrabPointer(o.win, false,
+		x11.EventMaskButtonPress|x11.EventMaskButtonRelease|x11.EventMaskButtonMotion,
+		0, 0, x11.CurrentTime)
+	if err == nil && st != x11.GrabSuccess {
+		log.Printf("显示器 %s：无法抓住指针（状态 %d），拖拽可能中断", o.info.Name, st)
+	}
+}
+
+// drag handles a motion event at window coordinates (x, y).
+func (o *overlay) drag(x, y int) {
+	if !o.dragging {
+		return
+	}
+	o.sc.Drag(float64(x), o.sc.Height-float64(y))
+}
+
+// release handles a button release at window coordinates (x, y).
+func (o *overlay) release(x, y int) {
+	if !o.dragging {
+		return
+	}
+	o.dragging = false
+	o.sc.Release(float64(x), o.sc.Height-float64(y))
+	o.a.c.UngrabPointer(x11.CurrentTime)
 }

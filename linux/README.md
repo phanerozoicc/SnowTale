@@ -7,9 +7,14 @@ Ubuntu 22.04 有两个版本，按登录的会话选一个：
 | 适用 | GNOME 42 桌面（Ubuntu 22.04 的默认桌面），Wayland 和 Xorg 会话 | Xorg 会话（登录界面选 “Ubuntu on Xorg”）以及其他 X11 桌面 |
 | 选择显示器 | 顶栏菜单或偏好设置里逐个勾选 | `--displays` 参数，或配置文件里的 `displays` |
 | 声音 | 没有声音，也没有音乐 | 没有声音，也没有音乐 |
+| 真机建议 | **只建议 Wayland 会话用**；Xorg+NVIDIA 下不可用（见下文） | **Xorg 会话用这个** |
 | 安装 | `.deb` 安装包（见下一节），或 `linux/gnome-extension/install.sh` 从源码安装 | `.deb` 安装包（见下一节），或 `go build` |
 
-两个版本都只在 Ubuntu 22.04 的容器里验证过（GNOME Shell 42.9、Xorg 21.1.4、Xvfb），**还没有在真实机器上运行过**。KDE 等其他桌面的 Wayland 会话不支持。
+两个版本都只在 Ubuntu 22.04 的容器里验证过（GNOME Shell 42.9、Xorg 21.1.4、Xvfb）。真机验证（2026-12-14，Ubuntu 24.04、Xorg + NVIDIA 专有驱动）的结论：
+
+- **Xorg 会话请用 X11 独立程序。** GNOME 扩展在 Xorg + NVIDIA 下不可用：gnome-shell 的合成路径对全屏透明动画叠加层没有优化空间，实测单核占用 95%（原版渲染）或屏幕闪烁 + 崩溃（优化渲染）。这不是暂时的 bug，是这条技术路线的结构性限制。
+- X11 独立程序在真机验证过：雪花按预期飘落、点击穿透、空闲基线的 CPU（Xorg 与合成器各 3–5%，程序本身约 6%，60fps）。桌面伙伴、雪人等完整场景正在移植进 X11 程序（GNOME 扩展的功能更全，但只在 Wayland 会话有意义）。
+- KDE 等其他桌面的 Wayland 会话不支持。
 
 ## 安装包
 

@@ -49,10 +49,22 @@ func (im *Image) Sub(x0, y0, x1, y1 int) *Image {
 	return &Image{Pix: im.Pix[y0*im.Stride+x0*4:], Stride: im.Stride, W: x1 - x0, H: y1 - y0}
 }
 
-// Clear zeroes the image (fully transparent).
+// Clear zeroes the image (fully transparent). For a sub-image only the
+// rows it actually owns are touched — Pix is the parent's backing array,
+// so clearing it wholesale would erase unrelated pixels of the parent.
 func (im *Image) Clear() {
-	for i := range im.Pix {
-		im.Pix[i] = 0
+	row := im.W * 4
+	if row == im.Stride && len(im.Pix) <= im.H*im.Stride {
+		for i := range im.Pix[:im.H*im.Stride] {
+			im.Pix[i] = 0
+		}
+		return
+	}
+	for x := 0; x < row; x++ {
+		im.Pix[x] = 0
+	}
+	for y := 1; y < im.H; y++ {
+		copy(im.Pix[y*im.Stride:y*im.Stride+row], im.Pix[:row])
 	}
 }
 
