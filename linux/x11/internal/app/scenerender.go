@@ -85,6 +85,31 @@ func (r *sceneRender) copyConvert(scratch []byte, rc Rect) {
 	w, h := rc.X1-rc.X0, rc.Y1-rc.Y0
 	l := &r.lay
 	fb := r.fb
+	if l.OB == 2 && l.OG == 1 && l.OR == 0 && l.OA == 3 {
+		// fb is already in the output layout: row copies.
+		row := w * 4
+		for y := 0; y < h; y++ {
+			srcOff := (rc.Y0+y)*fb.Stride + rc.X0*4
+			copy(scratch[y*row:y*row+row], fb.Pix[srcOff:srcOff+row])
+		}
+		return
+	}
+	if l.OB == 0 && l.OG == 1 && l.OR == 2 && l.OA == 3 {
+		// BGRA output: swap the red/blue bytes of a word copy.
+		row := w * 4
+		for y := 0; y < h; y++ {
+			srcOff := (rc.Y0+y)*fb.Stride + rc.X0*4
+			s := fb.Pix[srcOff : srcOff+row]
+			d := scratch[y*row : y*row+row]
+			for x := 0; x < row; x += 4 {
+				d[x] = s[x+2]
+				d[x+1] = s[x+1]
+				d[x+2] = s[x]
+				d[x+3] = s[x+3]
+			}
+		}
+		return
+	}
 	for y := 0; y < h; y++ {
 		srcOff := (rc.Y0+y)*fb.Stride + rc.X0*4
 		dstOff := y * w * 4
@@ -189,6 +214,7 @@ func (r *sceneRender) flakeDamage(sim *scene.Sim) []Rect {
 // of the scene damage and the flake movement.
 func (r *sceneRender) frame(s *scene.Scene, maxRects int) []Rect {
 	sceneRects := r.repaintScene(s)
+	r.drawer.prepare(s.Flakes)
 	flakeRects := r.flakeDamage(s.Flakes)
 	total := len(sceneRects) + len(flakeRects)
 	if total == 0 {
@@ -215,12 +241,7 @@ func (r *sceneRender) drawRect(s *scene.Scene, rc Rect) ([]byte, int, int) {
 	}
 	buf := r.scratch[:w*h*4]
 	r.copyConvert(buf, rc)
-	sim := s.Flakes
-	// Flakes are few and rectangles are small: a plain scan is cheaper
-	// than a spatial index.
-	for i := 0; i < sim.Count; i++ {
-		r.drawer.drawFlake(sim, i, buf, w*4, rc)
-	}
+	r.drawer.drawFlakes(buf, w*4, rc)
 	return buf, w, h
 }
 

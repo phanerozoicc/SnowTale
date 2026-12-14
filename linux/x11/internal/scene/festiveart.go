@@ -13,9 +13,24 @@ import (
 
 const operatorAdd = vec.Add
 
+const skNight = 200
+
 // The night band: a vertical gradient over the top max(120, 0.20 h) of the
-// monitor, plus a faint aurora hint and the moon.
+// monitor, plus a faint aurora hint and the moon. Static for a given
+// monitor size, so it is rasterized once into a bitmap and blitted.
 func drawNight(cr *vec.Ctx, width, height float64) {
+	key := spriteKey{skNight, int32(width), int32(height), 0}
+	bandH := math.Max(120, 0.20*height)
+	y0 := height - bandH
+	// Only the band itself is non-transparent; capture it at device
+	// resolution — the gradient and glows have no high-frequency detail.
+	sp := sprites.getAt(key, 1, 0, y0-2, width, height, 1, func(cr *vec.Ctx) {
+		drawNightArt(cr, width, height)
+	})
+	blit(cr, sp, 1)
+}
+
+func drawNightArt(cr *vec.Ctx, width, height float64) {
 	bandH := math.Max(120, 0.20*height)
 	y0 := height - bandH
 	g := paint.LinearGradientA(0, y0, 0, height, [][]float64{
@@ -48,11 +63,92 @@ var (
 	capColor  = paint.RGBA(0.78, 0.66, 0.34, 0.95)
 )
 
-// One garland string. The full wire is one quadratic bezier per swag; a
-// clipped garland (segments set) is stroked as its surviving polyline runs.
-func drawGarlandArt(cr *vec.Ctx, g *Garland) {
-	cr.Save()
-	cr.Translate(g.X, g.Y)
+// spriteColorKey packs a colour for the sprite cache key.
+func spriteColorKey(c vec.Color) int32 {
+	r := int32(c.R*255 + 0.5)
+	g := int32(c.G*255 + 0.5)
+	b := int32(c.B*255 + 0.5)
+	return r<<16 | g<<8 | b
+}
+
+const (
+	skBulbGlow = 1 + iota
+	skBulbCore
+	skBulbCap
+)
+
+// bulbGlowSprite: the additive halo of one colour at full intensity,
+// blitted scaled by the twinkle — the blit alpha never has to exceed 1.
+// Captured at radius 12 so ScaleK up to ~1.5 (touch boost) never clips
+// the falloff.
+func bulbGlowSprite(col vec.Color) *sprite {
+	key := spriteKey{skBulbGlow, spriteColorKey(col), 0, 0}
+	return sprites.get(key, -12, -12, 12, 12, 1, func(cr *vec.Ctx) {
+		cr.Save()
+		cr.SetOperator(operatorAdd)
+		paint.Glow(cr, 0, 0, 11, col, 1)
+		cr.Restore()
+	})
+}
+
+// bulbCoreSprite: the glass drop of one colour — the mixed fill and its
+// stroke at full alpha, modulated by CoreA at blit time.
+func bulbCoreSprite(col vec.Color) *sprite {
+	key := spriteKey{skBulbCore, spriteColorKey(col), 0, 0}
+	return sprites.get(key, -3, -9.5, 3, -1.5, 1, func(cr *vec.Ctx) {
+		white := paint.RGB(1, 1, 1)
+		paint.Ellipse(cr, 0, -5.5, 4.8, 6.8)
+		paint.Fill(cr, mixc(col, white, 0.28), 0)
+		paint.Ellipse(cr, 0, -5.5, 4.8, 6.8)
+		paint.Stroke(cr, paint.RGBA(col.R, col.G, col.B, 0.65), 0.5, 0)
+	})
+}
+
+// bulbCapSprite: the gold cap and the white highlight — colour-independent
+// and never alpha-modulated.
+func bulbCapSprite() *sprite {
+	key := spriteKey{skBulbCap, 0, 0, 0}
+	return sprites.get(key, -2.5, -9.5, 2.5, 1.5, 1, func(cr *vec.Ctx) {
+		paint.RoundRect(cr, 0, -1.5, 2.8, 2.4, 0.8)
+		paint.Fill(cr, capColor, 0)
+		paint.Circle(cr, -0.8, -4.2, 0.95)
+		paint.Fill(cr, paint.RGBA(1, 1, 1, 0.88), 0)
+	})
+}
+
+const skGarlandWire = 500
+
+// garlandWireKey hashes the wire geometry: the swag parameters for a full
+// garland, the surviving segment polylines for a clipped one. The wire
+// changes only when the garland is rebuilt or re-clipped, so the hash
+// almost always hits the cached bitmap.
+func garlandWireKey(g *Garland) int32 {
+	h := uint32(2166136261)
+	mix := func(v uint32) {
+		h ^= v
+		h *= 16777619
+	}
+	mix(math.Float32bits(float32(g.Wire.Sag)))
+	mix(math.Float32bits(float32(g.Wire.StepW)))
+	mix(math.Float32bits(float32(g.Wire.Inset)))
+	mix(uint32(g.Wire.Swags))
+	if g.Segments == nil {
+		mix(0)
+	} else {
+		for _, seg := range g.Segments {
+			mix(uint32(len(seg)) + 0x9e37)
+			for _, p := range seg {
+				mix(math.Float32bits(float32(p[0])))
+				mix(math.Float32bits(float32(p[1])))
+			}
+		}
+	}
+	return int32(h)
+}
+
+// garlandWireArt strokes the wire in garland-local units, exactly as the
+// vector path did.
+func garlandWireArt(cr *vec.Ctx, g *Garland) {
 	cr.NewPath()
 	if g.Segments != nil {
 		for _, seg := range g.Segments {
@@ -78,48 +174,65 @@ func drawGarlandArt(cr *vec.Ctx, g *Garland) {
 	cr.SetLineWidth(1.4)
 	cr.SetSourceRGBA(wireColor.R, wireColor.G, wireColor.B, wireColor.A)
 	cr.Stroke()
-	// The bulbs: the gold cap, the additive glow halo (size and alpha
-	// twinkling), the glass drop stroked in the bulb colour and the
-	// highlight.
-	white := paint.RGB(1, 1, 1)
+}
+
+// garlandWireSprite renders the wire once into a bitmap in garland-local
+// units and reuses it until the geometry changes (rebuilds, re-clipping).
+func garlandWireSprite(g *Garland) *sprite {
+	key := spriteKey{skGarlandWire, garlandWireKey(g), 0, 0}
+	return sprites.get(key, -2, -g.Wire.Sag-3, g.Width+2, 2, 1, func(cr *vec.Ctx) {
+		garlandWireArt(cr, g)
+	})
+}
+
+// One garland string. The wire is a cached bitmap (static between reclips);
+// the bulbs are sprites whose glow and core alpha twinkle per frame.
+func drawGarlandArt(cr *vec.Ctx, g *Garland) {
+	cr.Save()
+	cr.Translate(g.X, g.Y)
+	// The repaint's clip in garland-local coordinates: geometry outside
+	// it cannot be visible, so neither built nor culled downstream.
+	cx0, _, cx1, _ := cr.UserClipRect(4)
+	blit(cr, garlandWireSprite(g), 1)
+	// The bulbs: cached sprites — the additive glow halo (size and alpha
+	// twinkling), the glass drop and the cap with its highlight.
+	capSp := bulbCapSprite()
 	for i := range g.Bulbs {
 		b := g.Bulbs[i]
 		if b.Hidden {
 			continue
+		}
+		if b.X < cx0-14 || b.X > cx1+14 {
+			continue
+		}
+		scaleK := b.ScaleK
+		if scaleK == 0 {
+			scaleK = 1
+		}
+		glowA := b.GlowA
+		if glowA == 0 {
+			glowA = 0.7
+		}
+		glowA *= 0.72
+		coreA := b.CoreA
+		if coreA == 0 {
+			coreA = 0.8
 		}
 		cr.Save()
 		cr.Translate(b.X, b.Y)
 		if b.Rot != 0 {
 			cr.Rotate(b.Rot)
 		}
-		paint.RoundRect(cr, 0, -1.5, 2.8, 2.4, 0.8)
-		paint.Fill(cr, capColor, 0)
-		scaleK := b.ScaleK
-		if scaleK == 0 {
-			scaleK = 1
-		}
-		glowR := 11 * scaleK
-		glowA := b.GlowA
-		if glowA == 0 {
-			glowA = 0.7
-		}
-		glowA *= 0.72
 		if glowA > 0.02 {
 			cr.Save()
 			cr.SetOperator(operatorAdd)
-			paint.Glow(cr, 0, -5.2, glowR, b.Color, glowA)
+			cr.Translate(0, -5.2)
+			cr.Scale(scaleK, scaleK)
+			blit(cr, bulbGlowSprite(b.Color), glowA)
 			cr.Restore()
 		}
-		coreA := b.CoreA
-		if coreA == 0 {
-			coreA = 0.8
-		}
-		paint.Ellipse(cr, 0, -5.5, 4.8, 6.8)
-		paint.Fill(cr, mixc(b.Color, white, 0.28), coreA)
-		paint.Ellipse(cr, 0, -5.5, 4.8, 6.8)
-		paint.Stroke(cr, paint.RGBA(b.Color.R, b.Color.G, b.Color.B, 0.65), 0.5, coreA)
-		paint.Circle(cr, -0.8, -4.2, 0.95)
-		paint.Fill(cr, paint.RGBA(1, 1, 1, 0.88), 0)
+		blit(cr, bulbCoreSprite(b.Color), coreA)
+		blit(cr, capSp, 1)
 		cr.Restore()
 	}
 	cr.Restore()
@@ -150,29 +263,17 @@ var (
 	}
 )
 
-// One christmas tree (makeChristmasTree): trunk, two base gifts, three
-// foliage tiers with snow-edge highlights, the pulsing star, six glowing
-// baubles, and the gifts hung on it.
-func drawTreeArt(cr *vec.Ctx, tree *Tree, t float64) {
-	cr.Save()
-	cr.Translate(tree.X, tree.Y)
-	rot := tree.Rot + tree.TapRot
-	sc := tree.CurrentScale
-	fadeK := 1.0
-	if tree.Removing {
-		p := tree.RemoveP
-		sc = tree.CurrentScale*(1-p) + 0.05*p
-		rot += 0.55 * p
-		fadeK = 1 - p
-	}
-	if rot != 0 {
-		cr.Rotate(rot)
-	}
-	cr.Scale(sc, sc)
-	useGroup := fadeK < 1
-	if useGroup {
-		cr.PushGroup()
-	}
+const (
+	skTreeBase = 400 + iota
+	skTreeBauble
+	skTreeStar
+	skGift
+)
+
+// treeBaseArt: the static tree — trunk, base gifts, foliage tiers with
+// their snow edges, and the solid bauble cores. Everything but the pulsing
+// glows and star.
+func treeBaseArt(cr *vec.Ctx) {
 	paint.RoundRect(cr, 0, 7, 11, 14, 2)
 	paint.Fill(cr, paint.RGB(0.44, 0.25, 0.13), 0)
 	miniGiftArt(cr, -15, 5, 11, paint.RGB(0.86, 0.20, 0.24), paint.RGB(0.98, 0.80, 0.28))
@@ -199,6 +300,84 @@ func drawTreeArt(cr *vec.Ctx, tree *Tree, t float64) {
 		paint.QuadTo(cr, 0.50*halfW, bottomY+1.2, 0.80*halfW, bottomY+2.0)
 		paint.Stroke(cr, paint.RGBA(0.96, 0.96, 0.96, 0.78), 2.0, 0)
 	}
+	for _, ba := range baubles {
+		paint.Circle(cr, ba.x, ba.y, 2.3)
+		paint.Fill(cr, ba.col, 0)
+	}
+}
+
+// treeBaseSprite: the static tree body in tree-local units (origin at the
+// trunk base). The star slot at the top is drawn separately.
+func treeBaseSprite() *sprite {
+	key := spriteKey{skTreeBase, 0, 0, 0}
+	return sprites.get(key, -30, -1, 30, 70, 1, treeBaseArt)
+}
+
+// treeStarSprite: the top star at rest scale.
+func treeStarSprite() *sprite {
+	key := spriteKey{skTreeStar, 0, 0, 0}
+	return sprites.get(key, -9, -9, 9, 9, 1, func(cr *vec.Ctx) {
+		cr.NewPath()
+		for v := 0; v < 10; v++ {
+			angle := float64(v)*math.Pi/5 - math.Pi/2
+			r := 7.2
+			if v%2 != 0 {
+				r = 3.2
+			}
+			px := math.Cos(angle) * r
+			py := -math.Sin(angle) * r
+			if v == 0 {
+				cr.MoveTo(px, py)
+			} else {
+				cr.LineTo(px, py)
+			}
+		}
+		cr.ClosePath()
+		paint.Fill(cr, paint.RGB(1.0, 0.84, 0.22), 0)
+		paint.Stroke(cr, paint.RGBA(1.0, 0.95, 0.65, 0.9), 0.8, 0)
+	})
+}
+
+// baubleGlowSprite: the bauble halo of one colour at full intensity,
+// blitted additive with the pulse as the alpha.
+func baubleGlowSprite(col vec.Color) *sprite {
+	key := spriteKey{skTreeBauble, spriteColorKey(col), 0, 0}
+	return sprites.get(key, -6.5, -6.5, 6.5, 6.5, 1, func(cr *vec.Ctx) {
+		cr.Save()
+		cr.SetOperator(operatorAdd)
+		paint.Glow(cr, 0, 0, 5.5, col, 1)
+		cr.Restore()
+	})
+}
+
+// One christmas tree (makeChristmasTree): the static body and solid bauble
+// cores come from the cached sprite; the pulsing glows, the star and the
+// hung gifts animate as small blits or vector art on top.
+func drawTreeArt(cr *vec.Ctx, tree *Tree, t float64) {
+	cr.Save()
+	cr.Translate(tree.X, tree.Y)
+	rot := tree.Rot + tree.TapRot
+	sc := tree.CurrentScale
+	fadeK := 1.0
+	if tree.Removing {
+		p := tree.RemoveP
+		sc = tree.CurrentScale*(1-p) + 0.05*p
+		rot += 0.55 * p
+		fadeK = 1 - p
+	}
+	if rot != 0 {
+		cr.Rotate(rot)
+	}
+	cr.Scale(sc, sc)
+	// Whole-tree cull: outside the repaint clip nothing is constructed.
+	cx0, cy0, cx1, cy1 := cr.UserClipRect(4)
+	if cx1 < -34 || cx0 > 34 || cy1 < -4 || cy0 > 88 {
+		cr.Restore()
+		return
+	}
+
+	blit(cr, treeBaseSprite(), fadeK)
+
 	for i, ba := range baubles {
 		half := 0.55 + float64(i%3)*0.18
 		local := t - (tree.Phase + float64(i)*0.22)
@@ -206,34 +385,16 @@ func drawTreeArt(cr *vec.Ctx, tree *Tree, t float64) {
 		a := 0.25 + (0.95-0.25)*math.Max(0, k)
 		cr.Save()
 		cr.SetOperator(operatorAdd)
-		paint.Glow(cr, ba.x, ba.y, 5.5, ba.col, a*0.72)
+		cr.Translate(ba.x, ba.y)
+		blit(cr, baubleGlowSprite(ba.col), a*fadeK)
 		cr.Restore()
-		paint.Circle(cr, ba.x, ba.y, 2.3)
-		paint.Fill(cr, ba.col, 0)
 	}
 	starK := tri(t-tree.Phase, 1.8)*0.5 + 0.5
 	starScale := 0.94 + (1.14-0.94)*math.Max(0, starK)
 	cr.Save()
 	cr.Translate(0, 76)
 	cr.Scale(starScale, starScale)
-	cr.NewPath()
-	for v := 0; v < 10; v++ {
-		angle := float64(v)*math.Pi/5 - math.Pi/2
-		r := 7.2
-		if v%2 != 0 {
-			r = 3.2
-		}
-		px := math.Cos(angle) * r
-		py := -math.Sin(angle) * r
-		if v == 0 {
-			cr.MoveTo(px, py)
-		} else {
-			cr.LineTo(px, py)
-		}
-	}
-	cr.ClosePath()
-	paint.Fill(cr, paint.RGB(1.0, 0.84, 0.22), 0)
-	paint.Stroke(cr, paint.RGBA(1.0, 0.95, 0.65, 0.9), 0.8, 0)
+	blit(cr, treeStarSprite(), fadeK)
 	cr.Restore()
 	for i := range tree.GiftsHung {
 		hung := &tree.GiftsHung[i]
@@ -246,10 +407,6 @@ func drawTreeArt(cr *vec.Ctx, tree *Tree, t float64) {
 			hs = 0.72 + (0.54-0.72)*((age-0.12)/0.12)
 		}
 		drawGiftArt(cr, slot[0], slot[1], 0, hs, hung.Style, fadeK)
-	}
-	if useGroup {
-		cr.PopGroupToSource()
-		cr.PaintWithAlpha(fadeK)
 	}
 	cr.Restore()
 }

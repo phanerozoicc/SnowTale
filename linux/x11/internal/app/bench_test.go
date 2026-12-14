@@ -22,6 +22,10 @@ func warmup(sc *scene.Scene, sr *sceneRender) {
 	})
 	sc.Buddies.SpawnSingleBuddy(0, 0, false)
 	sc.Buddies.SpawnSingleBuddy(1, 0, false)
+	sc.Buddies.SpawnSingleBuddy(2, 0, false)
+	sc.Buddies.SpawnSingleBuddy(3, 0, false)
+	sc.Buddies.SpawnSingleBuddy(4, 0, false)
+	sc.Buddies.SpawnSingleBuddy(5, 0, false)
 	for i := 0; i < 60*20; i++ {
 		sc.Step(1.0 / 60)
 		sr.frame(sc, 600)

@@ -52,6 +52,17 @@ type Pile struct {
 	dc0     int
 	dc1     int
 	touched bool
+
+	// The bitmap cache: the pile's art rasterized once, updated strip by
+	// strip as columns change, then blitted per repaint instead of
+	// rebuilding and re-rasterizing the heightmap polygons every time.
+	// bc0/bc1 is the half-open range of columns the bitmap is stale in.
+	bmp    *vec.Image
+	bmpCtx *vec.Ctx
+	bc0    int
+	bc1    int
+	bw     int // bitmap generation: N, MaxH it was rendered for
+	bmaxH  float64
 }
 
 // NewPile creates a pile strip. allowMoundGrowth: only the ground grows
@@ -85,10 +96,17 @@ func qHeight(h float32) int16 {
 }
 
 // note records the current state of column c; a change since the last
-// repainted state extends the dirty range.
+// repainted state extends the dirty range. The bitmap cache follows the
+// same invalidation — it is keyed on exactly what the eye can see.
 func (p *Pile) note(c int) {
 	if c < 0 || c >= p.N || len(p.qh) != p.N {
 		return
+	}
+	if p.bc0 < 0 || c < p.bc0 {
+		p.bc0 = c
+	}
+	if c+1 > p.bc1 {
+		p.bc1 = c + 1
 	}
 	q := qHeight(p.H[c])
 	if q == p.qh[c] {
@@ -189,6 +207,7 @@ func (p *Pile) ResetCaps() {
 	for i := 0; i < p.N; i++ {
 		if p.H[i] > p.Caps[i] {
 			p.H[i] = p.Caps[i]
+			p.note(i)
 		}
 	}
 	p.recount()
@@ -401,25 +420,125 @@ func (p *Pile) Wipe(fromX, toX float64) float64 {
 	return taken
 }
 
-// Draw renders shade, body, rim (SnowPhysics.swift:242-259, 364-395). The
-// body is the polygon along the snow surface; the rim an additive warm line
-// along columns with h > 0.6.
+// Draw composites the pile's cached bitmap: the shade, body and rim are
+// rasterized into it once and refreshed strip by strip as columns change
+// (Pile.updateBitmap), so a repaint costs a blit of the damaged area
+// instead of rebuilding and re-rasterizing the heightmap polygons.
 func (p *Pile) Draw(cr *vec.Ctx) {
 	if p.Total < 0.5 {
 		return
 	}
-	topY := p.TopY
+	p.updateBitmap()
+	if p.bmp == nil {
+		return
+	}
+	// The bitmap is in pile-local user units captured at device
+	// resolution with rows increasing in +y; user (0,-4) is its pixel
+	// (0,0). Blitted so the base line lands on (MinX, TopY).
+	cr.Save()
+	cr.Translate(p.MinX, p.TopY)
+	cr.Translate(0, -4)
+	cr.Scale(1/pileBmpScale, 1/pileBmpScale)
+	cr.DrawImage(p.bmp, 1)
+	cr.Restore()
+}
+
+// pileBmpScale is the capture resolution of the pile bitmaps: flat fills
+// and a soft additive rim gain nothing from supersampling beyond AA, so
+// device resolution is enough (and point sampling is exact there).
+const pileBmpScale = 1.0
+
+// updateBitmap re-renders the stale column strips of the pile bitmap.
+// Everything mutating the pile's art lands in note(), so the dirty range
+// is precise; a resize or a depth change re-renders the whole strip.
+func (p *Pile) updateBitmap() {
+	full := p.bmp == nil || p.bw != p.N || p.bmaxH != p.MaxH
+	if !full && p.bc0 < 0 {
+		return
+	}
+	// Bitmap height: the deepest the snow can stand plus the shade offset
+	// below and the rim glow above.
+	height := p.MaxH + 8
+	if height < 24 {
+		height = 24
+	}
+	wpx := int(math.Ceil(p.Width * pileBmpScale))
+	hpx := int(math.Ceil(height * pileBmpScale))
+	if wpx < 1 || hpx < 1 {
+		p.bmp = nil
+		return
+	}
+	if full {
+		if p.bmp == nil || p.bmp.W != wpx || p.bmp.H != hpx {
+			p.bmp = vec.NewImage(wpx, hpx)
+		} else {
+			p.bmp.Clear()
+		}
+		if p.bmpCtx == nil {
+			p.bmpCtx = vec.NewCtx(p.bmp)
+		}
+		p.bw = p.N
+		p.bmaxH = p.MaxH
+		p.bc0, p.bc1 = 0, p.N
+	}
+	c0, c1 := p.bc0, p.bc1
+	p.bc0, p.bc1 = -1, 0
+	if c1 <= c0 {
+		return
+	}
+	// The strip in user x (pile-local), expanded for the stroke caps and
+	// the AA fringe.
+	ux0 := float64(c0)*ColW - 3
+	ux1 := float64(c1)*ColW + 3
+	px0 := int(math.Floor(ux0 * pileBmpScale))
+	px1 := int(math.Ceil(ux1 * pileBmpScale))
+	if px0 < 0 {
+		px0 = 0
+	}
+	if px1 > wpx {
+		px1 = wpx
+	}
+	if px1 <= px0 {
+		return
+	}
+	sub := p.bmp.Sub(px0, 0, px1, hpx)
+	sub.Clear()
+	bcr := p.bmpCtx
+	bcr.Reset(sub)
+	// Canvas mapping like renderSprite's: rows increase in +y user order,
+	// user (px0/scale, -4) at sub-pixel (0,0) — the base line y=0 sits at
+	// row 4, leaving room for the shade below it.
+	bcr.Scale(pileBmpScale, pileBmpScale)
+	bcr.Translate(-float64(px0)/pileBmpScale, 4)
+	bcr.ClipRect(vec.Rect{X1: px1 - px0, Y1: hpx})
+	// Only the strip's columns are rebuilt; the rasterizer's clip keeps
+	// the seam exact.
+	ac0 := c0 - 1
+	if ac0 < 0 {
+		ac0 = 0
+	}
+	ac1 := c1 + 1
+	if ac1 >= p.N {
+		ac1 = p.N - 1
+	}
+	p.drawArt(bcr, ac0, ac1)
+}
+
+// drawArt is the pile's vector art in pile-local user units (origin at
+// MinX, TopY): the shade, the body and the additive rim. It renders into
+// the bitmap cache; the columns are the full strip — the bitmap clip
+// already limits the work.
+func (p *Pile) drawArt(cr *vec.Ctx, c0, c1 int) {
 	h := p.H
 	occ := p.Occ
-	n := p.N
 
 	cr.Save()
 	cr.Translate(0, -1.5)
-	p.bodyPath(cr)
+	p.bodyPathLocal(cr, c0, c1)
 	paint.Fill(cr, pileShade, 0)
 	cr.Restore()
 
-	p.bodyPath(cr)
+	p.bodyPathLocal(cr, c0, c1)
 	paint.Fill(cr, pileBody, 0)
 
 	cr.Save()
@@ -427,7 +546,7 @@ func (p *Pile) Draw(cr *vec.Ctx) {
 	cr.Translate(0, 0.6)
 	open := false
 	cr.NewPath()
-	for c := 0; c < n; c++ {
+	for c := c0; c <= c1; c++ {
 		if occ[c] != 0 || h[c] <= 0.6 {
 			if open {
 				paint.Stroke(cr, pileRim, 2.2, 0)
@@ -436,8 +555,8 @@ func (p *Pile) Draw(cr *vec.Ctx) {
 			}
 			continue
 		}
-		x := p.ColX(c)
-		y := topY + float64(h[c])
+		x := p.ColX(c) - p.MinX
+		y := float64(h[c])
 		if !open {
 			cr.MoveTo(x, y)
 			open = true
@@ -451,28 +570,31 @@ func (p *Pile) Draw(cr *vec.Ctx) {
 	cr.Restore()
 }
 
-func (p *Pile) bodyPath(cr *vec.Ctx) {
+// bodyPathLocal is bodyPath in pile-local units for the bitmap capture:
+// the base line is y 0, the strip starts at x 0.
+func (p *Pile) bodyPathLocal(cr *vec.Ctx, c0, c1 int) {
 	cr.NewPath()
 	started := false
 	lastC := -1
-	for c := 0; c < p.N; c++ {
+	lx := func(c int) float64 { return p.ColX(c) - p.MinX }
+	for c := c0; c <= c1; c++ {
 		if p.Occ[c] != 0 || p.H[c] <= 0.01 {
 			if started {
-				cr.LineTo(p.ColX(lastC)+ColW/2, p.TopY)
+				cr.LineTo(lx(lastC)+ColW/2, 0)
 				cr.ClosePath()
 				started = false
 			}
 			continue
 		}
 		if !started {
-			cr.MoveTo(p.ColX(c)-ColW/2, p.TopY)
+			cr.MoveTo(lx(c)-ColW/2, 0)
 			started = true
 		}
-		cr.LineTo(p.ColX(c), p.TopY+float64(p.H[c]))
+		cr.LineTo(lx(c), float64(p.H[c]))
 		lastC = c
 	}
 	if started {
-		cr.LineTo(p.ColX(lastC)+ColW/2, p.TopY)
+		cr.LineTo(lx(lastC)+ColW/2, 0)
 		cr.ClosePath()
 	}
 }

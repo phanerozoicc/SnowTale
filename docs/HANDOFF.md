@@ -38,9 +38,9 @@
 
 ## 没做完的事
 
-### 1. 发 v1.7.1 —— 在 Linux 上就能做
+### 1. 发 v1.7.1 —— 在 Linux 上就能做（**暂缓**：等 X11 真机验证通过后一起发）
 
-macOS 安装包由 GitHub 的 macOS 机器编译，本机只需要 git 和登录过的 `gh`。
+macOS 安装包由 GitHub 的 macOS 机器编译，本机只需要 git 和登录过的 `gh`。**2026-12-14 决定**：X11 完整场景（`fc1a6e6`）正在做 CPU 优化与实机验证，1.7.1 推迟到验证通过后发布，发版说明要同时写 macOS 修复和 Linux 完整场景。注意 `linux/x11/main.go` 的 `const Version` 已经是 1.7.1（检查 `git log` 确认是哪次提的）。
 
 1. **改发版说明。** `.github/workflows/release.yml` 的「写 Release 说明」一步里还是 1.7.0 的文案，换成 1.7.1 的：修了什么，伙伴团和自动串门怎么用。
 2. **改版本号**：`package.json` 的 `"version"` 和 `linux/x11/main.go` 的 `const Version`，然后运行 `bash dev/check-versions.sh 1.7.1`。

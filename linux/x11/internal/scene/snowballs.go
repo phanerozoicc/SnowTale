@@ -981,44 +981,110 @@ func (sbs *SnowballSystem) Draw(cr *vec.Ctx) {
 			}
 		}
 		r := b.R * scale
-		// The lit body: a radial gradient, brightest up-left.
-		g := vec.GradRadial(b.X-r*0.24, b.Y+r*0.28, 0, b.X, b.Y, r*1.1, []vec.Stop{
+		if r < 0.5 {
+			continue
+		}
+		// Sprites keyed by the whole-pixel radius; the fractional part is
+		// a blit-time scale, so growth animates smoothly while the art is
+		// rasterized once per size.
+		rq := math.Max(1, math.Round(r))
+		k := r / rq
+		// The lit body: a radial gradient, brightest up-left. It never
+		// rotates.
+		cr.Save()
+		cr.Translate(b.X, b.Y)
+		cr.Scale(k, k)
+		blit(cr, ballBodySprite(rq), 1)
+		cr.Restore()
+		// The specks: small blue-gray discs that rotate with the rolling.
+		// The baked pattern is the index-0 layout; the per-ball offset is
+		// a rigid rotation of the same disc, folded into the blit angle.
+		cr.Save()
+		cr.Translate(b.X, b.Y)
+		cr.Rotate(b.SpeckRot + float64(i%5)*0.35)
+		cr.Scale(k, k)
+		blit(cr, ballSpeckSprite(rq), 1)
+		cr.Restore()
+		if b.DecorArms {
+			cr.Save()
+			cr.Translate(b.X, b.Y)
+			cr.Scale(k, k)
+			blit(cr, ballArmsSprite(rq), 1)
+			cr.Restore()
+		}
+		if b.Decor {
+			cr.Save()
+			cr.Translate(b.X, b.Y)
+			cr.Scale(k, k)
+			blit(cr, ballFaceSprite(rq), 1)
+			cr.Restore()
+		}
+	}
+}
+
+const (
+	skBallBody = 100 + iota
+	skBallSpeck
+	skBallFace
+	skBallArms
+)
+
+// ballBodySprite: the lit sphere — radial gradient brightest up-left,
+// at radius rq user units around the origin.
+func ballBodySprite(rq float64) *sprite {
+	key := spriteKey{skBallBody, int32(rq), 0, 0}
+	return sprites.get(key, -rq, -rq, rq, rq, 1, func(cr *vec.Ctx) {
+		g := vec.GradRadial(-rq*0.24, rq*0.28, 0, 0, 0, rq*1.1, []vec.Stop{
 			{Off: 0, Color: paint.RGB(1, 1, 1)},
 			{Off: 0.55, Color: paint.RGB(0.94, 0.96, 1.00)},
 			{Off: 1, Color: paint.RGB(0.68, 0.75, 0.88)},
 		})
 		cr.Save()
 		cr.SetSource(g)
-		paint.Circle(cr, b.X, b.Y, r)
+		paint.Circle(cr, 0, 0, rq)
 		cr.Fill()
 		cr.Restore()
-		// The specks: small blue-gray discs that rotate with the rolling.
+	})
+}
+
+// ballSpeckSprite: the rotating speck layer at radius rq, already clipped
+// to the ball — the clip of the original becomes the bitmap's transparency.
+func ballSpeckSprite(rq float64) *sprite {
+	key := spriteKey{skBallSpeck, int32(rq), 0, 0}
+	return sprites.get(key, -rq, -rq, rq, rq, 1, func(cr *vec.Ctx) {
 		cr.Save()
-		paint.Circle(cr, b.X, b.Y, r*0.94)
+		paint.Circle(cr, 0, 0, rq*0.94)
 		cr.Clip()
-		cr.Translate(b.X, b.Y)
-		cr.Rotate(b.SpeckRot)
 		cr.SetSourceRGBA(0.66, 0.73, 0.87, 0.4)
 		for k := 0; k < 8; k++ {
-			a := float64(k)*0.7854 + float64(i%5)*0.35
-			rr := r * (0.3 + float64(k%3)*0.22)
-			cr.Arc(math.Cos(a)*rr, math.Sin(a)*rr, math.Max(1, r*0.05), 0, 2*math.Pi)
+			a := float64(k) * 0.7854
+			rr := rq * (0.3 + float64(k%3)*0.22)
+			cr.Arc(math.Cos(a)*rr, math.Sin(a)*rr, math.Max(1, rq*0.05), 0, 2*math.Pi)
 			cr.Fill()
 		}
 		cr.Restore()
-		if b.DecorArms {
-			sbs.drawArms(cr, b, r)
-		}
-		if b.Decor {
-			sbs.drawFace(cr, b, r)
-		}
-	}
+	})
 }
 
-// drawFace: the snowman's face, scarf and hat (makeSnowman).
-func (sbs *SnowballSystem) drawFace(cr *vec.Ctx, b *Ball, R float64) {
-	x := b.X
-	y := b.Y
+// ballFaceSprite: the snowman's face, scarf and hat at radius rq.
+func ballFaceSprite(rq float64) *sprite {
+	key := spriteKey{skBallFace, int32(rq), 0, 0}
+	return sprites.get(key, -rq, -rq*1.1, rq, rq*1.9, 1, func(cr *vec.Ctx) {
+		drawSnowmanFace(cr, 0, 0, rq)
+	})
+}
+
+// ballArmsSprite: buttons and stick arms at radius rq.
+func ballArmsSprite(rq float64) *sprite {
+	key := spriteKey{skBallArms, int32(rq), 0, 0}
+	return sprites.get(key, -rq*1.9, -rq, rq*1.9, rq, 1, func(cr *vec.Ctx) {
+		drawSnowmanArms(cr, 0, 0, rq)
+	})
+}
+
+// drawSnowmanFace: the snowman's face, scarf and hat (makeSnowman),
+// centred on the head ball at (x, y) with radius R.
+func drawSnowmanFace(cr *vec.Ctx, x, y, R float64) {
 	black := paint.RGB(0.08, 0.08, 0.08)
 	for _, sx := range [2]float64{-1, 1} {
 		paint.Circle(cr, x+sx*R*0.3, y+R*0.22, math.Max(1, R*0.09))
@@ -1053,10 +1119,8 @@ func (sbs *SnowballSystem) drawFace(cr *vec.Ctx, b *Ball, R float64) {
 	paint.Fill(cr, red, 0)
 }
 
-// drawArms: buttons and stick arms on the middle ball.
-func (sbs *SnowballSystem) drawArms(cr *vec.Ctx, b *Ball, B float64) {
-	x := b.X
-	y := b.Y
+// drawSnowmanArms: buttons and stick arms on the middle ball.
+func drawSnowmanArms(cr *vec.Ctx, x, y, B float64) {
 	for k := 0; k < 3; k++ {
 		paint.Circle(cr, x, y+B*(0.35-0.33*float64(k)), math.Max(0.8, B*0.07))
 		paint.Fill(cr, paint.RGB(0.08, 0.08, 0.08), 0)

@@ -165,48 +165,54 @@ func paintCrystalFlake(cr *vec.Ctx, side int, D, tilt float64) {
 type flakeDrawer struct {
 	atlas *flakeAtlas
 	lay   PixelLayout
+
+	// Precomputed per-flake render data of the current frame: the sprite,
+	// its pixel box and the alpha. Frames push dozens of rectangles, and
+	// every one used to re-derive all of this for all of the flakes —
+	// quadratic overhead that dwarfed the blending itself.
+	fsp   []*sprite
+	fleft []int
+	ftop  []int
+	fk8   []uint32
+	fn    int
 }
 
-// drawFlake blends one flake of sim into buf (the rect rc of the output,
-// stride bytes per row, window pixel layout). The sprite is premultiplied
-// at full opacity; the flake's alpha scales it.
-func (d *flakeDrawer) drawFlake(sim *scene.Sim, i int, buf []byte, stride int, rc Rect) {
-	alpha := sim.A[i]
-	if alpha <= 0.004 {
-		return
+// prepare snapshots the per-flake render data once per frame.
+func (d *flakeDrawer) prepare(sim *scene.Sim) {
+	n := sim.Count
+	if cap(d.fsp) < n {
+		d.fsp = make([]*sprite, n+64)
+		d.fleft = make([]int, n+64)
+		d.ftop = make([]int, n+64)
+		d.fk8 = make([]uint32, n+64)
 	}
-	di := float64(sim.D[i])
-	if di < flakeMinDiameter {
-		di = flakeMinDiameter
+	for i := 0; i < n; i++ {
+		alpha := sim.A[i]
+		if alpha <= 0.004 {
+			d.fsp[i] = nil
+			continue
+		}
+		di := float64(sim.D[i])
+		if di < flakeMinDiameter {
+			di = flakeMinDiameter
+		}
+		shape := 0
+		if sim.Tilt[i] >= 0 {
+			shape = int(sim.Tilt[i]) + 1
+		}
+		sp := d.atlas.spriteFor(shape, ladderIndex(di))
+		d.fsp[i] = sp
+		d.fleft[i] = int(math.Round(float64(sim.X[i]))) - sp.w/2
+		d.ftop[i] = int(math.Round(float64(sim.Y[i]))) - sp.h/2
+		d.fk8[i] = uint32(alpha*255 + 0.5)
 	}
-	idx := ladderIndex(di)
-	shape := 0
-	if sim.Tilt[i] >= 0 {
-		shape = int(sim.Tilt[i]) + 1
-	}
-	sp := d.atlas.spriteFor(shape, idx)
-	cx := int(math.Round(float64(sim.X[i])))
-	cy := int(math.Round(float64(sim.Y[i])))
-	left, top := cx-sp.w/2, cy-sp.h/2
+	d.fn = n
+}
 
-	x0, y0 := left, top
-	x1, y1 := left+sp.w, top+sp.h
-	if x0 < rc.X0 {
-		x0 = rc.X0
-	}
-	if y0 < rc.Y0 {
-		y0 = rc.Y0
-	}
-	if x1 > rc.X1 {
-		x1 = rc.X1
-	}
-	if y1 > rc.Y1 {
-		y1 = rc.Y1
-	}
-	if x0 >= x1 || y0 >= y1 {
-		return
-	}
-	k8 := uint32(alpha*255 + 0.5)
+// drawFlakes blends the prepared flakes into buf (the rect rc of the
+// output, stride bytes per row, window pixel layout). Sprites are
+// premultiplied at full opacity; the flake's alpha scales them.
+func (d *flakeDrawer) drawFlakes(buf []byte, stride int, rc Rect) {
 	l := &d.lay
 	// The sprite's channels live at the same byte offsets as the output's:
 	// both use the window pixel layout. Only the alpha byte differs: at
@@ -215,24 +221,49 @@ func (d *flakeDrawer) drawFlake(sim *scene.Sim, i int, buf []byte, stride int, r
 	if l.OA >= 0 {
 		sa = l.OA
 	}
-	for py := y0; py < y1; py++ {
-		src := sp.pix[((py-top)*sp.w+(x0-left))*4:]
-		dst := buf[(py-rc.Y0)*stride+(x0-rc.X0)*4:]
-		n := x1 - x0
-		for i := 0; i < n; i++ {
-			pa := uint32(src[i*4+sa])
-			if pa == 0 {
-				continue
-			}
-			a8 := pa * k8 / 255
-			ia := 255 - a8
-			p := dst[i*4:]
-			s := src[i*4:]
-			p[l.OB] = uint8((uint32(s[l.OB])*k8 + uint32(p[l.OB])*ia + 127) / 255)
-			p[l.OG] = uint8((uint32(s[l.OG])*k8 + uint32(p[l.OG])*ia + 127) / 255)
-			p[l.OR] = uint8((uint32(s[l.OR])*k8 + uint32(p[l.OR])*ia + 127) / 255)
-			if l.OA >= 0 {
-				p[l.OA] = uint8((a8<<8 - a8 + uint32(p[l.OA])*ia + 127) / 255)
+	for i := 0; i < d.fn; i++ {
+		sp := d.fsp[i]
+		if sp == nil {
+			continue
+		}
+		left, top := d.fleft[i], d.ftop[i]
+		x0, y0 := left, top
+		x1, y1 := left+sp.w, top+sp.h
+		if x1 <= rc.X0 || x0 >= rc.X1 || y1 <= rc.Y0 || y0 >= rc.Y1 {
+			continue
+		}
+		if x0 < rc.X0 {
+			x0 = rc.X0
+		}
+		if y0 < rc.Y0 {
+			y0 = rc.Y0
+		}
+		if x1 > rc.X1 {
+			x1 = rc.X1
+		}
+		if y1 > rc.Y1 {
+			y1 = rc.Y1
+		}
+		k8 := d.fk8[i]
+		for py := y0; py < y1; py++ {
+			src := sp.pix[((py-top)*sp.w+(x0-left))*4:]
+			dst := buf[(py-rc.Y0)*stride+(x0-rc.X0)*4:]
+			n := x1 - x0
+			for j := 0; j < n; j++ {
+				pa := uint32(src[j*4+sa])
+				if pa == 0 {
+					continue
+				}
+				a8 := pa * k8 / 255
+				ia := 255 - a8
+				p := dst[j*4:]
+				s := src[j*4:]
+				p[l.OB] = uint8((uint32(s[l.OB])*k8 + uint32(p[l.OB])*ia + 127) / 255)
+				p[l.OG] = uint8((uint32(s[l.OG])*k8 + uint32(p[l.OG])*ia + 127) / 255)
+				p[l.OR] = uint8((uint32(s[l.OR])*k8 + uint32(p[l.OR])*ia + 127) / 255)
+				if l.OA >= 0 {
+					p[l.OA] = uint8((a8<<8 - a8 + uint32(p[l.OA])*ia + 127) / 255)
+				}
 			}
 		}
 	}

@@ -217,9 +217,11 @@ func (c *Crew) Draw(cr *vec.Ctx) {
 		cr.Scale(b.Dir*flip*scale, scale)
 		pose := c.pose(b)
 		if alpha >= 1 {
-			DrawBuddy(cr, b.Kind, pose)
+			drawBuddySprites(cr, b.Kind, pose, 1)
 		} else {
 			// The fade needs a group so the whole body fades as one.
+			// Dying is a fraction of a second; the vector drawing is
+			// cheap enough there.
 			cr.PushGroup()
 			DrawBuddy(cr, b.Kind, pose)
 			cr.PopGroupToSource()

@@ -41,7 +41,7 @@ case "$RUN" in
 *.sh) ;;
 *) RUN="$RUN.sh" ;;
 esac
-PACKAGES="golang-go xvfb x11-xserver-utils x11-utils x11-apps imagemagick xcompmgr file qemu-user-static ca-certificates"
+PACKAGES="golang-go xvfb x11-xserver-utils x11-utils x11-apps imagemagick xcompmgr xdotool file qemu-user-static ca-certificates"
 
 case "$IMAGE_BUILD" in
 build)
