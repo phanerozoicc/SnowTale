@@ -778,12 +778,12 @@ final class SnowCoordinator {
         nextParachuteVisitAt.removeAll()
     }
 
-    /// Once in a while a buddy that has been strolling its display for a while takes the sky road
-    /// to another one — the parachute covers arrangements where no edge is walkable (displays
-    /// stacked vertically, or offset diagonally). Rate-limited per display, so the sky never
-    /// rains crew members. Does nothing while 自动串门 is off.
-    func maybeSendBuddyVisiting(_ buddy: SnowScene.SnowBuddy, of scene: SnowScene) {
-        guard Cfg.buddyVisitingEnabled, buddy.migrateCooldown <= 0 else { return }
+    /// Called by every scene once per frame. Once in a while one of its buddies takes the sky road
+    /// to another display — the parachute covers arrangements where no edge is walkable (displays
+    /// stacked vertically, or offset diagonally). Rate-limited per display, so the sky never rains
+    /// crew members. Does nothing while 自动串门 is off.
+    func maybeSendBuddyVisiting(from scene: SnowScene) {
+        guard Cfg.buddyVisitingEnabled else { return }
         let others = visitableScenes(than: scene)
         guard !others.isEmpty else { return }
         let now = CACurrentMediaTime()
@@ -794,10 +794,27 @@ final class SnowCoordinator {
             return
         }
         guard now >= nextParachuteVisitAt[id]! else { return }
+        // A display visits one that has fewer buddies, so visits spread the crew instead of
+        // emptying a display; only when all hold the same number may it pick any of them.
+        // Otherwise the due visit waits here until the others have caught up.
+        let fewer = others.filter { $0.buddies.count < scene.buddies.count }
+        let targets = fewer.isEmpty && others.allSatisfy({ $0.buddies.count == scene.buddies.count }) ? others : fewer
+        guard let target = targets.randomElement(), let buddy = travellers(from: scene, ignoreCooldown: false).randomElement()
+        else { return }
         nextParachuteVisitAt[id] = now + TimeInterval(rnd(CGFloat(pace.then.lowerBound), CGFloat(pace.then.upperBound)))
-        guard let target = others.randomElement() else { return }
         parachute(buddy, from: scene, to: target)
         DebugLog.log("buddy \(buddy.kind) parachuted onto display \(target.display.id)")
+    }
+
+    /// The buddies of `scene` that may travel: not falling, not dragged, not on a wall and —
+    /// unless `ignoreCooldown` — past the cooldown a fresh arrival gets. One strolling the ground
+    /// goes first; a buddy resting on a Dock or window pile is called away only when nobody is.
+    private func travellers(from scene: SnowScene, ignoreCooldown: Bool) -> [SnowScene.SnowBuddy] {
+        let able = scene.buddies.filter {
+            !$0.falling && scene.draggedBuddy !== $0 && $0.wallSide == 0 && (ignoreCooldown || $0.migrateCooldown <= 0)
+        }
+        let strolling = able.filter { !$0.prefersDock && $0.windowPile == nil && $0.ladderProgress < 0 }
+        return strolling.isEmpty ? able : strolling
     }
 
     /// One buddy leaves `scene` and comes down with its parachute somewhere along the top of `target`.
@@ -860,16 +877,12 @@ final class SnowCoordinator {
     /// or every other display is under a fullscreen app.
     func sendBuddyVisitingNow() -> BuddyVisit? {
         let here = scenes.first { $0.display.frame.contains(NSEvent.mouseLocation) }
-        let able = { (scene: SnowScene, buddy: SnowScene.SnowBuddy) in
-            !buddy.falling && scene.draggedBuddy !== buddy && buddy.wallSide == 0
-        }
-        let strolling = { (scene: SnowScene, buddy: SnowScene.SnowBuddy) in
-            able(scene, buddy) && !buddy.prefersDock && buddy.windowPile == nil && buddy.ladderProgress < 0
-        }
-        for canGo in [strolling, able] {
-            let travellers = scenes.flatMap { scene in scene.buddies.filter { canGo(scene, $0) }.map { (scene, $0) } }
+        for ignoreCooldown in [false, true] {
+            let candidates = scenes.flatMap { scene in
+                travellers(from: scene, ignoreCooldown: ignoreCooldown).shuffled().map { (scene, $0) }
+            }
             for ontoHere in [true, false] {
-                for (scene, buddy) in travellers.shuffled() {
+                for (scene, buddy) in candidates {
                     let options = visitableScenes(than: scene)
                     let target = ontoHere ? options.first { $0 === here } : options.randomElement()
                     guard let target else { continue }

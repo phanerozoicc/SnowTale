@@ -993,6 +993,8 @@ extension SnowScene {
     func stepBuddies(_ dt: CGFloat) {
         guard Cfg.dockBuddyEnabled else { return }
         coordinator?.settleCrewIfNeeded()
+        // 串门的另一条路：没有可以走过去的邻居时，偶尔打起降落伞飘去其它显示器看看。
+        coordinator?.maybeSendBuddyVisiting(from: self)
         let m = mouseLocation
 
         for b in buddies {
@@ -1399,13 +1401,6 @@ extension SnowScene {
                 }
             }
             if foundGiftToOpen { continue }
-
-            // 串门的另一条路：没有可以走过去的邻居时，偶尔打起降落伞飘去其它显示器看看。
-            // 正在追礼物的伙伴不参与——半空中被传送走会把追了一半的礼物留在原地。
-            if !rushingToGift, !b.falling, b.wallSide == 0, b.ladderProgress < 0,
-               b.windowPile == nil, !b.prefersDock, let coordinator {
-                coordinator.maybeSendBuddyVisiting(b, of: self)
-            }
 
             // 2.5) 圣诞雪球大炮彩蛋：伙伴架起红金雪球炮装弹开炮，轰击圣诞树、雪人或其他伙伴！
             if Cfg.snowballsEnabled, !rushingToGift, b.cannonCooldown <= 0, b.action == .stroll, Double.random(in: 0...1) < 0.025 {

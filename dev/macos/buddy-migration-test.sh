@@ -15,6 +15,8 @@
 #     seconds, and the test waits up to six steps for it);
 #   * no storm: over the whole run the organic parachutes stay well under what the timer alone
 #     allows, one per display every 4–7 s (a freshly migrated buddy does not leave again at once).
+#   * visits spread the crew: the organic visit leaves the display with the most buddies for the
+#     one with the fewest, so whatever the forced visits did, no display stays empty for long.
 #
 # Requires at least two displays; with only one, every check is reported as skipped.
 
@@ -164,6 +166,28 @@ if run_log | grep -q "strolled .* onto display"; then
     ok "walk-across migration observed (displays share a horizontal edge)"
 else
     skip "no walk-across migration observed — either the arrangement has no horizontal edge or luck did not send anybody across"
+fi
+
+# ---- 6. visits spread the crew: whatever the forced visits left behind, the organic ones run
+# from the fullest display to the emptiest (one every 4–7 s here), so every display gets a buddy
+# back within half a minute.
+
+SPREAD="" EMPTY=1 WAITED=0
+while [ "$WAITED" -lt 30 ]; do
+    rm -f "$WORK"/migration-state.[0-9]*
+    echo "dump=$WORK/migration-state" > "$COMMANDS"
+    sleep 2
+    WAITED=$((WAITED + 2))
+    SPREAD=$(for f in "$WORK"/migration-state.[0-9]*; do
+                 grep "^state " "$f" 2>/dev/null | grep -o " buddies=[0-9]*" | cut -d= -f2
+             done | sort -n | tr '\n' ' ')
+    EMPTY=$(echo "$SPREAD" | tr ' ' '\n' | grep -cx 0)
+    [ -n "$SPREAD" ] && [ "$EMPTY" -eq 0 ] && [ "$(echo $SPREAD | wc -w)" -eq "$DISPLAYS" ] && break
+done
+if [ -n "$SPREAD" ] && [ "$EMPTY" -eq 0 ] && [ "$(echo $SPREAD | wc -w)" -eq "$DISPLAYS" ]; then
+    ok "visits spread the crew: no display is out of buddies (per display: $SPREAD) after ${WAITED} s"
+else
+    bad "a display is still out of buddies after ${WAITED} s (per display: ${SPREAD:-no dump})"
 fi
 
 echo "== $PASSED passed, $FAILED failed, $SKIPPED skipped — full log: $LOG"
