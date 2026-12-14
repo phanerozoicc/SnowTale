@@ -457,9 +457,9 @@ if [ "$BUILD" = 1 ]; then
 fi
 
 step "unit tests, schema check, zip build and a preview frame (gjs, no display)"
-docker run --rm --cpus "$CPUS" --name "$TEST_BOX" -v "$EXT_DIR:/src:ro" -v "$OUT:/out" "$IMAGE" bash -eu -c '
+docker run --rm --cpus "$CPUS" --name "$TEST_BOX" -v "$EXT_DIR:/src:ro" -v "$EXT_DIR/../music:/src-music:ro" -v "$OUT:/out" "$IMAGE" bash -eu -c '
     # Without the zips of the host: copied without their timestamps, make would keep them.
-    cd /tmp && rm -rf st && cp -r /src st && cd st && rm -rf _build
+    cd /tmp && rm -rf st music && cp -r /src st && cp -r /src-music music 2>/dev/null || true; cd st && rm -rf _build
     echo "    gjs $(gjs --version), $(gnome-shell --version), $(uname -m)"
     make check
     make zip

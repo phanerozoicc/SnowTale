@@ -222,6 +222,10 @@ function fakeCr() {
             return {};
         };
     }
+    cr.userToDeviceDistance = function (x, y) {
+        calls.userToDeviceDistance = (calls.userToDeviceDistance || 0) + 1;
+        return [x * cr.matrix.xx, y * cr.matrix.yy];
+    };
     cr.moveTo = function (x, y) { calls.moveTo = (calls.moveTo || 0) + 1; cr._pt = [x, y]; };
     cr.lineTo = function (x, y) { calls.lineTo = (calls.lineTo || 0) + 1; cr._pt = [x, y]; };
     cr.curveTo = function (x1, y1, x2, y2, x, y) { calls.curveTo = (calls.curveTo || 0) + 1; cr._pt = [x, y]; };

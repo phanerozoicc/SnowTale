@@ -142,9 +142,11 @@ var Paint = (function () {
         cr.save();
         cr.newPath();
         cr.translate(x, y);
-        // Undo the caller's y flip: glyphs would come out mirrored.
-        var matrix = cr.getMatrix();
-        cr.scale(1, matrix.yy < 0 ? -1 : 1);
+        // Undo the caller's y flip: glyphs would come out mirrored. gjs exposes no
+        // getMatrix(); the y direction of the transform is read through userToDeviceDistance.
+        var d = cr.userToDeviceDistance(0, 1);
+        var dy = Array.isArray(d) ? d[1] : d[0];
+        cr.scale(1, dy < 0 ? -1 : 1);
         cr.selectFontFace(font || 'sans-serif', 0, 0);
         cr.setFontSize(size);
         var extents = cr.textExtents(str);

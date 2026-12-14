@@ -356,13 +356,15 @@ function define(deps) {
                     continue;
                 list.push({
                     id: metaWindow.get_id(),
-                    minX: r.x - m.x,
-                    maxX: r.x + r.width - m.x,
-                    minY: m.y + m.height - (r.y + r.height),
-                    maxY: m.y + m.height - r.y,
+                    rect: {
+                        minX: r.x - m.x,
+                        maxX: r.x + r.width - m.x,
+                        minY: m.y + m.height - (r.y + r.height),
+                        maxY: m.y + m.height - r.y,
+                    },
                 });
             }
-            this.scene.syncWindows(list);
+            this.scene.pollWindows(list);
         }
 
         _syncFullscreen() {
