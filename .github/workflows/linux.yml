@@ -97,12 +97,12 @@ jobs:
               # The shared code is in both builds, and it is the same.
               diff -r "$BUILDS/gnome42/SnowTale@phanerozoicc/snowtale" "$BUILDS/gnome45/SnowTale@phanerozoicc/snowtale"
               # With a GNOME Shell 42 on the machine, postinst names the classic build instead.
-              printf '#!/bin/sh\necho "GNOME Shell 42.9"\n' > /usr/local/bin/gnome-shell
+              printf "#!/bin/sh\necho \x22GNOME Shell 42.9\x22\n" > /usr/local/bin/gnome-shell
               chmod +x /usr/local/bin/gnome-shell
               dpkg-reconfigure snowtale
               test "$(readlink "$EXT")" = "../../snowtale/gnome-extension/gnome42/SnowTale@phanerozoicc" \
                   || { echo "unexpected link with GNOME Shell 42: $(readlink "$EXT")"; exit 1; }
-              printf '#!/bin/sh\necho "GNOME Shell 46.0"\n' > /usr/local/bin/gnome-shell
+              printf "#!/bin/sh\necho \x22GNOME Shell 46.0\x22\n" > /usr/local/bin/gnome-shell
               dpkg-reconfigure snowtale
               test "$(readlink "$EXT")" = "../../snowtale/gnome-extension/gnome45/SnowTale@phanerozoicc"
               echo "系统级扩展目录 -> $(readlink "$EXT")"
