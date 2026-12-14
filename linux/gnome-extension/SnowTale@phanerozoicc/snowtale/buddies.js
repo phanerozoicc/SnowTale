@@ -1420,6 +1420,23 @@ var Buddies = (function () {
             if (b.cannon && Art.drawCannon)
                 this._drawCannon(cr, b);
 
+            // The parachute is at z -0.3 in root space (behind the buddy, lines 897-952).
+            if (b.hasParachute && Art.drawParachute) {
+                cr.save();
+                cr.translate(b.x, b.y);
+                const sway = Math.sin(t * 3.1 + b.kind) * 0.14 * 0.55;
+                cr.rotate(sway);
+                cr.scale(BODY_SCALE, BODY_SCALE);
+                const k = b.parachuteT;
+                let openK = 1;
+                if (k < 0.14)
+                    openK = 0.15 + (1.08 - 0.15) * (k / 0.14);
+                else if (k < 0.24)
+                    openK = 1.08 - 0.08 * ((k - 0.14) / 0.10);
+                Art.drawParachute(cr, openK);
+                cr.restore();
+            }
+
             cr.save();
             cr.translate(b.x, b.y);
             let scale = this._popScale(b) * BODY_SCALE;
@@ -1445,24 +1462,6 @@ var Buddies = (function () {
                 cr.paintWithAlpha(alpha);
             }
             cr.restore();
-
-            // The open parachute rides above the buddy (z -0.3 in root space, drawn after the
-            // body here because cairo has no z: the canopy hangs high enough not to overlap).
-            if (b.hasParachute && Art.drawParachute) {
-                cr.save();
-                cr.translate(b.x, b.y);
-                const sway = Math.sin(t * 3.1 + b.kind) * 0.14 * 0.55;
-                cr.rotate(sway);
-                cr.scale(BODY_SCALE, BODY_SCALE);
-                const k = b.parachuteT;
-                let openK = 1;
-                if (k < 0.14)
-                    openK = 0.15 + (1.08 - 0.15) * (k / 0.14);
-                else if (k < 0.24)
-                    openK = 1.08 - 0.08 * ((k - 0.14) / 0.10);
-                Art.drawParachute(cr, openK);
-                cr.restore();
-            }
 
             // The mini prize of an unwrapped gift: rises 38 pt, grows 0.2 -> 1.15, wiggles.
             if (b.prize && Art.drawMiniPrize) {

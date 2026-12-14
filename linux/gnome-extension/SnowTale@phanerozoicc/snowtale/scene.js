@@ -518,6 +518,11 @@ var SnowScene = (function () {
         const target = this.snowSurface(x, fromY, y);
         if (!target)
             return false;
+        // Right after a sweep the plow's wake is still bare: flakes pass through instead of
+        // piling back at once (festive.cleanupGraceUntil).
+        if (this.festive && this.festive.cleanupGraceUntil && this.t < this.festive.cleanupGraceUntil
+                && target.pile === this.ground)
+            return false;
         this._flakeLanded += STATS_FLAKES_PER_LANDING;
         target.pile.add(target.c, size * 0.12);
         return true;

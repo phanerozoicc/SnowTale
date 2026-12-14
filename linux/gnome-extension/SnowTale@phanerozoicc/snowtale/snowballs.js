@@ -808,12 +808,21 @@ var Snowballs = (function () {
         } else {
             x = s.rnd(80, Math.max(90, s.width - 80));
         }
-        const scale = 1;
+        return this.buildSnowman(pile, x, radii);
+    };
+
+    /**
+     * Builds one three-tier snowman at x on pile (contract: the buddies use it for their own
+     * snowmen). The bottom ball rests on the pile surface, the tiers stack with a 0.82 overlap,
+     * head and arms wear the decor. Returns the three balls (bottom first).
+     */
+    System.prototype.buildSnowman = function (pile, x, radii) {
+        const s = this.scene;
         let y = pile.topY;
         let under = null;
         const balls = [];
         for (let i = 0; i < 3; i++) {
-            const r = radii[i] * scale;
+            const r = radii[i];
             const cy = i === 0 ? pile.topY + r - 1.5 : y + balls[i - 1].r + r * 0.82;
             const b = {
                 x, y: cy, r,

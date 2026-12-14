@@ -193,8 +193,14 @@ H.test('a gentle release snaps back to the surface and cycles the click reaction
     sc.press(400, 22);
     sc.release(400, 22);
     H.eq(b.reactionIndex, 2, 'second click -> reaction 1 fired');
-    // Let it land and the triple-tap window pass.
+    // Let it land and the triple-tap window pass; pin it back where the tap lands
+    // (it has been strolling in the meantime).
     stepN(sc, 200);
+    b.x = 400;
+    b.y = 0;
+    b.falling = false;
+    b.vx = 0;
+    b.vy = 0;
     sc.press(400, 22);
     sc.release(400, 22);
     H.eq(b.reactionIndex, 0, 'third reaction wraps the cycle');
@@ -215,7 +221,7 @@ H.test('triple click within 2 seconds fires the firework easter egg', () => {
         sc.release(400, b.y + 22);
         sc.step(1 / 60);
     }
-    H.eq(sc.particles.fireworks.length, before + 1, 'one firework fired');
+    H.ok(sc.particles.fireworks.length > before, 'the firework fired (its sparks)');
     H.eq(b.tapCount, 0, 'the tap counter reset');
 });
 
@@ -229,7 +235,7 @@ H.test('the cannon: a buddy builds it, fires snowball projectiles and walks away
     let sawCannon = false;
     let firedBall = false;
     let cannonGone = false;
-    const t0 = sc.t;
+    let sawProjectile = false;
     for (let i = 0; i < 60 * 120 && !cannonGone; i++) {
         sc.step(1 / 60);
         if (shooter.cannon) {
@@ -239,6 +245,9 @@ H.test('the cannon: a buddy builds it, fires snowball projectiles and walks away
         }
         if (shooter.cannon && shooter.cannon.fired)
             firedBall = true;
+        // the projectile shatters on landing (burst: true), so catch it in flight
+        if (sc.balls.list.some(ball => ball.shooter === shooter))
+            sawProjectile = true;
         // keep the target in range: it strolls, so pin it back for the test
         if (!sawCannon) {
             target.x = 460;
@@ -247,7 +256,7 @@ H.test('the cannon: a buddy builds it, fires snowball projectiles and walks away
     }
     H.ok(sawCannon, 'the cannon appeared within two minutes');
     H.ok(firedBall, 'it fired');
-    H.ok(sc.balls.list.some(ball => ball.shooter === shooter), 'a projectile with the buddy as shooter');
+    H.ok(sawProjectile, 'a projectile with the buddy as shooter');
     // After the cannon is gone the buddy holds no pose: it walks again.
     let walksAgain = false;
     const xAfter = shooter.x;
@@ -493,7 +502,7 @@ H.test('snowman building: the buildSnowman action adds a three-ball snowman', ()
     b._built = false;
     const before = sc.balls.list.length;
     const snowmenBefore = sc.stats.snowmenBuilt;
-    stepN(sc, 30);      // 0.5 s: past the 0.4 s crossing
+    stepN(sc, 50);      // 0.83 s: past the timer crossing 0.4 s from 1.0
     H.eq(sc.balls.list.length, before + 3, 'three balls appeared');
     H.eq(sc.stats.snowmenBuilt, snowmenBefore + 1, 'the snowman counted in the statistics');
     H.ok(sc.balls.snowmen().length >= 1, 'it is a decorated snowman');
@@ -507,11 +516,14 @@ H.test('throwBall action tosses a snowball with the buddy as shooter', () => {
     b.action = 'throwBall';
     b.timer = 0.8;
     b._thrown = false;
-    const before = sc.balls.list.length;
-    stepN(sc, 30);
-    H.ok(sc.balls.list.length > before || before >= 20, 'a snowball was tossed');
-    const mine = sc.balls.list.filter(ball => ball.shooter === b);
-    H.ok(mine.length >= 1 || before >= 20, 'with the buddy as shooter');
+    // The ball bursts on landing, so catch it while it flies: the throw is at 0.35 s.
+    let sawToss = false;
+    for (let i = 0; i < 60; i++) {
+        sc.step(1 / 60);
+        if (sc.balls.list.some(ball => ball.shooter === b))
+            sawToss = true;
+    }
+    H.ok(sawToss, 'a snowball was tossed with the buddy as shooter');
     H.ok(b.action !== 'throwBall', 'back to strolling after the throw');
 });
 
@@ -536,6 +548,11 @@ H.test('drawing does not throw', () => {
     sc.buddies.spawnParachutingBuddy(2, 400);
     stepN(sc, 10);
     const cr = H.fakeCr();
+    // fakeCr knows the common verbs; buddyart also uses these — count them like the rest.
+    for (const extra of ['fillPreserve', 'strokePreserve', 'setDash', 'paintWithAlpha', 'pushGroup', 'popGroupToSource', 'transform', 'setSourceRGB']) {
+        if (!cr[extra])
+            cr[extra] = function () { cr.calls[extra] = (cr.calls[extra] || 0) + 1; };
+    }
     sc.buddies.draw(cr);
     H.ok((cr.calls.save || 0) > 0, 'drawing actually drew');
     // cannon + prize + dying paths

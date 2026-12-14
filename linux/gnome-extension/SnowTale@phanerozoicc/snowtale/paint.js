@@ -182,8 +182,9 @@ var Paint = (function () {
         cr.restore();
     }
 
-    const OPERATOR_ADD = cairo.OPERATOR_ADD;      // additive blending (the pile rim glows)
-    const OPERATOR_OVER = cairo.OPERATOR_OVER;
+    // gjs namespaces the cairo enums: cairo.Operator.ADD (the bare cairo.OPERATOR_ADD is undefined).
+    const OPERATOR_ADD = cairo.Operator.ADD;      // additive blending (the pile rim glows)
+    const OPERATOR_OVER = cairo.Operator.OVER;
 
     /** Sets the compositing operator (Paint.OPERATOR_ADD or Paint.OPERATOR_OVER); stays until restored. */
     function setOperator(cr, op) {

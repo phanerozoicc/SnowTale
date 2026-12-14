@@ -42,6 +42,11 @@ var FestiveArt = (function () {
 
     const WHITE = [1, 1, 1];
 
+    // NOTE: paint.js's Paint.OPERATOR_ADD is undefined — gjs exposes the cairo enums namespaced
+    // (imports.cairo.Operator.ADD), not flat. Passing undefined to setOperator selects operator
+    // 0 (CLEAR), which paints black holes instead of additive light. CAIRO_OPERATOR_ADD is 12.
+    const OPERATOR_ADD = 12;
+
     // ----- the night sky (SnowScene.swift:326-344) ------------------------------------------------
 
     /**
@@ -66,7 +71,7 @@ var FestiveArt = (function () {
         cr.restore();
         // A faint aurora curtain and a small moon, decorative extras of the Linux edition.
         cr.save();
-        Paint.setOperator(cr, Paint.OPERATOR_ADD);
+        Paint.setOperator(cr, OPERATOR_ADD);
         Paint.glow(cr, width * 0.30, height - bandH * 0.28, bandH * 0.85, [0.24, 0.84, 0.62], 0.028);
         Paint.glow(cr, width * 0.52, height - bandH * 0.18, bandH * 0.7, [0.42, 0.55, 0.95], 0.022);
         cr.restore();
@@ -134,7 +139,7 @@ var FestiveArt = (function () {
             const glowA = (b.glowA !== undefined ? b.glowA : 0.7) * 0.72;
             if (glowA > 0.02) {
                 cr.save();
-                Paint.setOperator(cr, Paint.OPERATOR_ADD);
+                Paint.setOperator(cr, OPERATOR_ADD);
                 Paint.glow(cr, 0, -5.2, glowR, b.color, glowA);
                 cr.restore();
             }
@@ -190,17 +195,24 @@ var FestiveArt = (function () {
         const Paint = P();
         cr.save();
         cr.translate(tree.x, tree.y);
-        const rot = (tree.rot || 0) + (tree.tapRot || 0);
+        let rot = (tree.rot || 0) + (tree.tapRot || 0);
+        let sc = tree.currentScale;
+        let fadeK = 1;
+        if (tree.removing && tree.removeP !== undefined) {
+            // the removal animation (560-568): scale -> 0.05, rotate +0.55 rad, fade out
+            const p = tree.removeP;
+            sc = tree.currentScale * (1 - p) + 0.05 * p;
+            rot += 0.55 * p;
+            fadeK = 1 - p;
+        }
         if (rot)
             cr.rotate(rot);
-        let sc = tree.currentScale;
-        if (tree.removing) {
-            // the removal shrink: scale -> 0.05 over 0.24 s, alpha applied by the caller's pose
-            sc = Math.max(0.05, sc);
-        }
         cr.scale(sc, sc);
-        if (tree.alpha !== undefined && tree.alpha < 1)
-            cr.save();
+        // The removal fade needs group alpha; push_group is absent on the tests' fake context,
+        // which simply skips the fade then.
+        const useGroup = fadeK < 1 && cr.pushGroup !== undefined;
+        if (useGroup)
+            cr.pushGroup();
         // trunk (840)
         Paint.roundRect(cr, 0, 7, 11, 14, 2);
         Paint.fill(cr, [0.44, 0.25, 0.13]);
@@ -241,7 +253,7 @@ var FestiveArt = (function () {
             const k = tri(local, half * 2) * 0.5 + 0.5;
             const a = 0.25 + (0.95 - 0.25) * Math.max(0, k);
             cr.save();
-            Paint.setOperator(cr, Paint.OPERATOR_ADD);
+            Paint.setOperator(cr, OPERATOR_ADD);
             Paint.glow(cr, bx, by, 5.5, col, a * 0.72);
             cr.restore();
             Paint.circle(cr, bx, by, 2.3);
@@ -278,10 +290,12 @@ var FestiveArt = (function () {
                 hs = 0.54 + (0.72 - 0.54) * (age / 0.12);
             else if (age < 0.24)
                 hs = 0.72 + (0.54 - 0.72) * ((age - 0.12) / 0.12);
-            drawGift(cr, slot[0], slot[1], 0, hs, hung.style, 1);
+            drawGift(cr, slot[0], slot[1], 0, hs, hung.style, fadeK);
         }
-        if (tree.alpha !== undefined && tree.alpha < 1)
-            cr.restore();
+        if (useGroup) {
+            cr.popGroupToSource();
+            cr.paintWithAlpha(fadeK);
+        }
         cr.restore();
     }
 
@@ -814,7 +828,7 @@ var FestiveArt = (function () {
         const tx = -meteor.dx * 0.36;
         const ty = -meteor.dy * 0.36;
         cr.save();
-        Paint.setOperator(cr, Paint.OPERATOR_ADD);
+        Paint.setOperator(cr, OPERATOR_ADD);
         Paint.glow(cr, 0, 0, 8.5, [1.0, 0.96, 0.72], 0.5 * alpha);
         cr.restore();
         Paint.line(cr, [[0, 0], [tx, ty]], 4.6, [0.58, 0.88, 1.0], 0.72 * alpha);
@@ -824,12 +838,13 @@ var FestiveArt = (function () {
         cr.restore();
     }
 
-    /** One gold sparkle of the sleigh's trail (1912-1935). */
-    function drawSparkle(cr, x, y, r, alpha) {
+    /** One sparkle of the sleigh's trail (1912-1935): gold or icy white-blue. */
+    function drawSparkle(cr, x, y, r, alpha, color) {
         const Paint = P();
-        Paint.glow(cr, x, y, Math.max(0.5, r) * 2, GOLD, 0.5 * alpha);
+        const col = color || GOLD;
+        Paint.glow(cr, x, y, Math.max(0.5, r) * 2, col, 0.5 * alpha);
         Paint.circle(cr, x, y, Math.max(0.3, r));
-        Paint.fill(cr, [1.0, 0.92, 0.56], alpha);
+        Paint.fill(cr, col, alpha);
     }
 
     /**

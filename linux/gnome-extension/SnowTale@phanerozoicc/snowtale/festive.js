@@ -38,7 +38,7 @@ var Festive = (function () {
         return 1 - Math.cos(Math.min(1, p) * Math.PI / 2);
     }
 
-    /** Linear triangle wave of period T: 0 at u=0, +1 at u=T/4, 0 at T/2, -1 at 3T/4. */
+    /** Linear triangle wave of period T: -1 at u=0, 0 at T/4, +1 at T/2, 0 at 3T/4. */
     function tri(u, T) {
         const k = ((u % T) + T) % T / T;
         return k < 0.5 ? 4 * k - 1 : 3 - 4 * k;
@@ -627,10 +627,8 @@ var Festive = (function () {
                     this.trees.splice(i, 1);
                     continue;
                 }
-                if (k >= 0) {
-                    const p = Math.min(1, k / 0.24);
-                    tr.alpha = 1 - p;
-                }
+                if (k >= 0)
+                    tr.removeP = Math.min(1, k / 0.24);    // scale -> 0.05, rotate +0.55, fade
                 continue;
             }
             if (tr === this.draggedTree)
@@ -839,7 +837,8 @@ var Festive = (function () {
         for (let i = this.gifts.length - 1; i >= 0; i--) {
             const g = this.gifts[i];
             if (g.state === 'dying') {
-                if (t - g.animT0 >= 0.24)
+                // the unwrap pop is quick (0.22-0.24 s); the 36 s old-age fade takes 0.8 s
+                if (t - g.animT0 >= (g.dieSlow ? 0.8 : 0.24))
                     this.gifts.splice(i, 1);
                 continue;
             }
@@ -963,6 +962,19 @@ var Festive = (function () {
             g.vx = clamp(vx * 0.2, -180, 180);
             g.vy = 20;
         }
+        // A fast yank (> 320 pt/s) also throws the trees parked on the pile (SnowScene.swift:1567-1573).
+        if (speed > 320) {
+            for (let i = 0; i < this.trees.length; i++) {
+                const tr = this.trees[i];
+                if (tr.falling || tr.removing || tr.windowPile !== pile)
+                    continue;
+                tr.windowPile = null;
+                tr.hidden = false;
+                tr.falling = true;
+                tr.vx = clamp(vx * 0.2, -160, 160);
+                tr.vy = 40;
+            }
+        }
     };
 
     // ----- the reindeer and Santa (1619-2030) ------------------------------------------------------
@@ -1011,6 +1023,7 @@ var Festive = (function () {
             x: 0, y: y,
             born: s.t,
             dur: s.settings.reindeerFlightDuration,         // 9.0 s, 1644
+            wobbleY: 0, sparkleAcc: 0,
         };
         this.reindeer.x = this.reindeer.x0;
         if (!flight.quiet) {
@@ -1059,6 +1072,8 @@ var Festive = (function () {
                     x: r.x - xScale * s.rnd(68, 92), y: r.y + s.rnd(-22, 16),
                     vx: -xScale * s.rnd(24, 52), vy: s.rnd(-20, 12),
                     r: s.rnd(1.4, 3.0), born: t, dur: 0.55,
+                    // gold or icy white-blue (1917-1919)
+                    color: s.rand() < 0.5 ? [1.0, 0.86, 0.34] : [0.82, 0.94, 1.0],
                 });
             }
         }
@@ -1737,19 +1752,19 @@ var Festive = (function () {
         for (let i = 0; i < this._sparkles.length; i++) {
             const sp = this._sparkles[i];
             const p = (t - sp.born) / sp.dur;
-            A.drawSparkle(cr, sp.x, sp.y, sp.r * (1 - 0.8 * p), Math.max(0, 1 - p));
+            A.drawSparkle(cr, sp.x, sp.y, sp.r * (1 - 0.8 * p), Math.max(0, 1 - p), sp.color);
         }
         if (this.reindeer) {
             const r = this.reindeer;
             const age = t - r.born;
-            // The rig's own bob: ±5 pt, ±0.04 rad, 0.45 s each half (1938-1941).
-            const rigK = tri(age, 0.9);
+            // The rig's own bob (1938-1941): moveBy +5/-5 (a 0 -> +5 -> 0 triangle, period 0.9 s)
+            // grouped with rotate-to +-0.04 (alternating targets, a linear swing).
             A.drawReindeer(cr, {
                 x: r.x, y: r.y + r.wobbleY,
                 flip: r.leftToRight ? 1 : -1,
                 rigScale: r.withSanta ? 0.76 : 0.62,     // 1937
-                rigBobY: 5 * rigK,
-                rigRot: 0.04 * rigK,
+                rigBobY: 5 * triUp(age, 0.9),
+                rigRot: 0.04 * tri(age, 0.9),
                 withSanta: r.withSanta,
                 t: age,
             });

@@ -362,7 +362,7 @@ function define(deps) {
                     maxY: m.y + m.height - r.y,
                 });
             }
-            this.scene.setWindows(list);
+            this.scene.syncWindows(list);
         }
 
         _syncFullscreen() {

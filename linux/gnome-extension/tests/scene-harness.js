@@ -212,12 +212,14 @@ function fakeCr() {
         textExtents() { return {width: 10, x_bearing: 1, height: 8}; },
     };
     const names = ['save', 'restore', 'translate', 'scale', 'rotate', 'newPath', 'closePath', 'moveTo',
-        'lineTo', 'curveTo', 'arc', 'rectangle', 'fill', 'stroke', 'paint', 'clip', 'setSourceRGBA',
-        'setSource', 'setLineWidth', 'setLineCap', 'setLineJoin', 'selectFontFace', 'setFontSize', 'showText',
-        'setOperator'];
+        'lineTo', 'curveTo', 'arc', 'arcNegative', 'relLineTo', 'relMoveTo', 'rectangle', 'fill', 'fillPreserve',
+        'stroke', 'strokePreserve', 'paint', 'paintWithAlpha', 'clip', 'clipPreserve', 'setSourceRGBA',
+        'setSource', 'setSourceRGB', 'setLineWidth', 'setLineCap', 'setLineJoin', 'setDash', 'selectFontFace',
+        'setFontSize', 'showText', 'setOperator', 'pushGroup', 'popGroupToSource', 'appendPath'];
     for (const name of names) {
         cr[name] = function () {
             calls[name] = (calls[name] || 0) + 1;
+            return {};
         };
     }
     cr.moveTo = function (x, y) { calls.moveTo = (calls.moveTo || 0) + 1; cr._pt = [x, y]; };
