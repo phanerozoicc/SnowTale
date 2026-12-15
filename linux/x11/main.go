@@ -1,7 +1,10 @@
 // Command snowtale draws falling snow over the desktop of an X11 session.
 //
 // It is the Linux/X11 edition of SnowTale: one transparent, click-through
-// window per selected monitor, layered snow like the macOS app, no sound.
+// window per selected monitor, layered snow like the macOS app. Sound
+// effects and the bundled Christmas music are off by default; the `sound`,
+// `music` and `soundVolume` config keys switch them on, played through
+// pw-play, paplay or aplay, whichever the system has.
 // Settings come from the command line and a JSON config file; at runtime
 // the process is controlled by signals (SIGUSR1 pause/resume, SIGHUP reload,
 // SIGINT/SIGTERM exit).

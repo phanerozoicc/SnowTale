@@ -36,7 +36,7 @@ for arch in $ARCHES; do
     echo "==> 构建 $arch"
     mkdir -p "$pkg/DEBIAN" "$pkg/usr/bin" "$pkg$SHARE/gnome42" "$pkg$SHARE/gnome45" \
         "$pkg/usr/share/doc/snowtale" "$pkg/usr/share/applications" \
-        "$pkg/usr/share/icons/hicolor/scalable/apps"
+        "$pkg/usr/share/icons/hicolor/scalable/apps" "$pkg/usr/share/snowtale/audio"
 
     (cd "$ROOT/linux/x11" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" \
         go build -buildvcs=false -trimpath -ldflags "-s -w" -o "$pkg/usr/bin/snowtale" .)
@@ -45,6 +45,9 @@ for arch in $ARCHES; do
     cp "$ROOT/linux/x11/packaging/snowtale.svg" "$pkg/usr/share/icons/hicolor/scalable/apps/"
     cp -R "$WORK/ext/stage-gnome42/$UUID" "$pkg$SHARE/gnome42/"
     cp -R "$WORK/ext/stage-gnome45/$UUID" "$pkg$SHARE/gnome45/"
+    # 内置圣诞音乐（Kevin MacLeod 的 CC-BY 4.0 曲目的 Opus 转码）：GNOME 扩展
+    # 和 X11 程序共用同一批文件，X11 程序从 /usr/share/snowtale/audio 读取。
+    cp "$ROOT"/linux/music/*.opus "$pkg/usr/share/snowtale/audio/"
     mkdir -p "$pkg/usr/share/gnome-shell/extensions"
     # Until postinst runs, the link points at the current generation (most machines).
     ln -s "../../snowtale/gnome-extension/gnome45/$UUID" "$pkg/usr/share/gnome-shell/extensions/$UUID"
@@ -60,6 +63,14 @@ Copyright: 2026 Shi Yike
            2026 SnowTale Contributors
            2026 phanerozoicc (multi-display and Linux edition)
 License: MIT
+
+Files: usr/share/snowtale/audio/*.opus
+Copyright: Kevin MacLeod (incompetech.com)
+License: CC-BY-4.0
+ We Wish you a Merry Christmas, Jingle Bells, Deck the Halls B, Silent Night
+ and Dance of the Sugar Plum Fairies by Kevin MacLeod, licensed under
+ Creative Commons: By Attribution 4.0
+ <https://creativecommons.org/licenses/by/4.0/>.
 
 License: MIT
  Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -100,8 +111,10 @@ Description: Falling snow over the desktop (GNOME Shell extension and X11 app)
   * /usr/bin/snowtale, a standalone X11 program for other X11 desktops
     ("snowtale --help").
  .
- You choose the displays it snows on. Mouse clicks pass through; there is
- no sound and no music.
+ You choose the displays it snows on. Mouse clicks pass through; sound
+ effects and the bundled Christmas music are off by default and can be
+ switched on in the config file ("sound", "music", "soundVolume") — playback
+ shells out to pw-play, paplay or aplay, whichever the system has.
 CONTROL
 
     # The link names the build for the GNOME Shell that is installed (45 and later unless

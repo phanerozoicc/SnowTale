@@ -246,8 +246,10 @@ func (c *Crew) RemoveAllBuddies() {
 }
 
 // SpawnMigratedBuddy (lines 86-107): a buddy that walked in from a side
-// neighbour. Kept for the contract; the Linux walk-across enters by
-// parachute instead.
+// neighbour. The macOS original uses this for every edge crossing — the
+// walker simply continues on the next display, no burst. The Linux port
+// briefly dropped crossers by parachute instead, which made routine edge
+// traffic pop explosions at the same corner over and over.
 func (c *Crew) SpawnMigratedBuddy(kind int, x, y, dir float64) *Buddy {
 	s := c.Scene
 	b := c.makeBuddy(kind)
@@ -269,7 +271,6 @@ func (c *Crew) SpawnMigratedBuddy(kind int, x, y, dir float64) *Buddy {
 		b.Y = math.Max(groundTop, y)
 	}
 	c.List = append(c.List, b)
-	s.Particles.SpawnBurst(b.X, b.Y+22, true)
 	return b
 }
 

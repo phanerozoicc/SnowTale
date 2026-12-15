@@ -181,7 +181,7 @@ func (s *Scene) AddPlowTrip() {
 	}
 }
 
-// Sound: a synthesized sound effect is due ('santa' | 'bells').
+// Sound: a synthesized sound effect is due ('santa' | 'bells' | 'thud').
 func (s *Scene) Sound(name string) {
 	if !s.Settings.SoundEffects || (name == "bells" && !s.Settings.Jingle) {
 		return

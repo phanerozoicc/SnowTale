@@ -599,6 +599,9 @@ func (sbs *SnowballSystem) Step(dt float64) {
 // stack or rest.
 func (sbs *SnowballSystem) land(b *Ball, pile *Pile, list []*Ball, i int) []*Ball {
 	s := sbs.Scene
+	// The impact sound: any falling ball that meets a surface, whether it
+	// shatters, stacks or comes to rest. The audio side debounces bursts.
+	s.Sound("thud")
 	shatter := b.BurstOnLand || b.Shooter != nil || pile == s.Ground
 	if shatter {
 		return sbs.shatter(b, pile, list, i)

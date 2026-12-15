@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/audio"
 	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/config"
 	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/display"
 	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/scene"
@@ -99,6 +100,18 @@ type App struct {
 	trayMu       sync.RWMutex
 	trayState    tray.State
 	trayMonitors []tray.Monitor
+
+	// jobs runs closures on the main loop: the tray's immediate actions
+	// (sweep, shake, burst, snowman) must touch the scenes from here
+	// because the scenes are not thread-safe.
+	jobs chan func()
+
+	// snd plays the sound effects and the music through the first
+	// available command-line player; sndWatch diffs the scenes once per
+	// frame for the events the scene does not report itself. Both are nil
+	// before run() creates them.
+	snd      *audio.System
+	sndWatch *audio.Watcher
 }
 
 type raiseState struct {
@@ -120,6 +133,7 @@ func Run(opt Options, cfg config.Config) error {
 		c:    c,
 		sel:  display.ParseSelector(strings.Join(cfg.Displays, ",")),
 		seed: time.Now().UnixNano(),
+		jobs: make(chan func(), 8),
 	}
 	c.OnError = func(e *x11.Error) {
 		a.errCount++
@@ -174,6 +188,7 @@ func (a *App) run() error {
 		return err
 	}
 	defer a.releaseInstance()
+	a.startSound()
 	a.applySettings()
 	a.crew = scene.NewCoordinator(func() *scene.Settings { return settingsOf(a) }, uint32(a.seed))
 	a.sched = scene.NewScheduler(func() []*scene.Scene { return scenesOf(a) }, func() *scene.Settings { return settingsOf(a) })
@@ -209,12 +224,76 @@ func (a *App) startTray() {
 		return
 	}
 	a.refreshTrayState()
-	tr, err := tray.New(a.opt.ConfigPath, a.readTrayState)
+	tr, err := tray.New(a.opt.ConfigPath, a.readTrayState, a.trayActions())
 	if err != nil {
 		log.Printf("托盘图标不可用，程序继续运行：%v", err)
 		return
 	}
 	a.tray = tr
+}
+
+// enqueue hands a closure to the main loop; the queue is small and a full
+// queue means a burst of clicks, so extra ones drop quietly.
+func (a *App) enqueue(job func()) {
+	select {
+	case a.jobs <- job:
+	default:
+	}
+}
+
+// trayActions are the menu's immediate effects. They run inside the app's
+// main loop via the jobs queue, next to the frames that use the scenes.
+func (a *App) trayActions() tray.Actions {
+	return tray.Actions{
+		SweepNow: func() {
+			a.enqueue(func() {
+				if a.sched != nil && a.sched.SweepNow() {
+					log.Printf("立即铲雪：铲雪车已出动")
+				} else {
+					log.Printf("立即铲雪：现在没有可铲的积雪")
+				}
+			})
+		},
+		ShakeItOff: func() {
+			a.enqueue(func() {
+				n := 0
+				for _, sc := range scenesOf(a) {
+					if sc.Paused {
+						continue
+					}
+					sc.Festive.ShakeItOff()
+					n++
+				}
+				log.Printf("摇落积雪：%d 个显示器的积雪已抖落", n)
+			})
+		},
+		SnowBurst: func() {
+			a.enqueue(func() {
+				n := 0
+				for _, sc := range scenesOf(a) {
+					if sc.Paused {
+						continue
+					}
+					sc.Festive.SnowBurst()
+					n++
+				}
+				log.Printf("暴雪爆发：%d 个显示器雪花暴增", n)
+			})
+		},
+		BuildSnowman: func() {
+			a.enqueue(func() {
+				n := 0
+				for _, sc := range scenesOf(a) {
+					if sc.Paused {
+						continue
+					}
+					sc.Balls.BuildRandomSnowman()
+					n++
+				}
+				log.Printf("堆个雪人：%d 个显示器各堆了一个雪人", n)
+			})
+		},
+	}
 }
 
 // readTrayState is the tray's view into the app. The dbus handlers call it
@@ -229,12 +308,31 @@ func (a *App) readTrayState() tray.State {
 // to run once per main-loop iteration: a few field copies and a short sum.
 func (a *App) refreshTrayState() {
 	st := tray.State{
-		Paused:        a.paused,
-		Intensity:     a.cfg.Intensity,
-		FPS:           a.cfg.FPS,
-		Displays:      append([]string{}, a.cfg.Displays...),
-		Monitors:      append([]tray.Monitor{}, a.trayMonitors...),
-		MonitorsKnown: len(a.trayMonitors) > 0,
+		Paused:         a.paused,
+		Intensity:      a.cfg.Intensity,
+		FlakeSize:      a.cfg.FlakeSize,
+		Wind:           a.cfg.Wind,
+		FPS:            a.cfg.FPS,
+		Displays:       append([]string{}, a.cfg.Displays...),
+		Monitors:       append([]tray.Monitor{}, a.trayMonitors...),
+		MonitorsKnown:  len(a.trayMonitors) > 0,
+		SnowOnWindows:  a.cfg.SnowOnWindows,
+		AutoPlow:       a.cfg.AutoPlow,
+		Snowballs:      a.cfg.Snowballs,
+		Garlands:       a.cfg.Garlands,
+		Trees:          a.cfg.Trees,
+		Santa:          a.cfg.Santa,
+		SantaInterval:  a.cfg.SantaInterval,
+		SweepInterval:  a.cfg.SweepInterval,
+		Buddies:        a.cfg.Buddies,
+		BuddyCount:     a.cfg.BuddyCount,
+		BuddyVisiting:  a.cfg.BuddyVisiting,
+		BuddyVisitPace: a.cfg.BuddyVisitPace,
+		IdleSeconds:    a.cfg.IdleSeconds,
+		OverFullscreen: a.cfg.OverFullscreen,
+		SaveBattery:    a.cfg.SaveBattery,
+		PlowStyle:      a.cfg.PlowStyle,
+		PlowSpeed:      a.cfg.PlowSpeed,
 	}
 	for _, o := range a.over {
 		st.FlakesToday += o.sc.Stats.FlakesToday
@@ -289,6 +387,9 @@ func checkWayland(c *x11.Conn, force bool) error {
 // An flock is used rather than an X selection because the kernel releases it
 // automatically when the process dies, so a crash never leaves a stale lock.
 func (a *App) claimInstance() error {
+	if noOverlay {
+		return nil // test instances do not fight the real snow for the lock
+	}
 	dir := os.Getenv("XDG_RUNTIME_DIR")
 	if dir == "" {
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
@@ -416,6 +517,11 @@ func (a *App) useARGB(screen int) bool {
 	}
 }
 
+// noOverlay is the SNOWTALE_NO_OVERLAY test mode: tray menu and config
+// reloads run, no windows are covered and the instance lock is skipped so
+// it can live next to the real snow.
+var noOverlay = os.Getenv("SNOWTALE_NO_OVERLAY") != ""
+
 // sceneRawSettings maps the app config onto the scene's raw settings. The
 // units differ: the scene follows the macOS app's percent sliders while
 // the config uses the X11 app's own units. The intensity of the config is
@@ -439,9 +545,35 @@ func sceneRawSettings(c config.Config) scene.RawSettings {
 	raw.ReindeerInterval = c.SantaInterval
 	raw.BuddiesEnabled = c.Buddies
 	raw.BuddyVisiting = c.BuddyVisiting
+	raw.BuddyVisitPace = c.BuddyVisitPace
+	raw.SweepInterval = c.SweepInterval
+	raw.SaveBattery = c.SaveBattery
+	raw.PlowStyle = c.PlowStyle
+	raw.PlowSpeed = c.PlowSpeed
 	raw.OverFullscreen = c.OverFullscreen
-	raw.SoundEffects = false // the X11 edition has no audio
+	raw.SoundEffects = c.Sound
+	raw.Jingle = c.Sound
+	// The single count becomes per-kind counts: distribute evenly, kinds
+	// in front first (the scene normalizes to 0..3 per kind).
+	raw.BuddyCounts = buddyCountSpread(c.BuddyCount)
 	return raw
+}
+
+// buddyCountSpread distributes a total buddy count over the six kinds,
+// rounding up the first kinds.
+func buddyCountSpread(total int) []int {
+	counts := make([]int, 6)
+	if total <= 0 {
+		return counts
+	}
+	base, extra := total/6, total%6
+	for i := range counts {
+		counts[i] = base
+		if i < extra {
+			counts[i]++
+		}
+	}
+	return counts
 }
 
 // applySettings rebuilds the shared settings snapshot and hands it to
@@ -458,6 +590,7 @@ func (a *App) applySettings() {
 		a.crew.SettleCrew()
 		a.crew.ResetDeadlines()
 	}
+	a.syncSound()
 }
 
 // syncCrew keeps the coordinator's scene list in line with the overlays:
@@ -520,6 +653,12 @@ func (a *App) refreshDisplays() error {
 	a.trayMu.Lock()
 	a.trayMonitors = mons
 	a.trayMu.Unlock()
+	if noOverlay {
+		// SNOWTALE_NO_OVERLAY: a test instance serves only the tray menu —
+		// the live snow must not be doubled. Still flush so the RandR
+		// watches and errors surface.
+		return a.c.Flush()
+	}
 	// Overlays whose monitor disappeared or was deselected go away.
 	kept := a.over[:0]
 	for _, o := range a.over {
@@ -912,6 +1051,7 @@ func styleName(style string) string {
 
 // shutdown takes the snow off the screen and frees everything.
 func (a *App) shutdown() {
+	a.stopSound()
 	if a.tray != nil {
 		a.tray.Close()
 		a.tray = nil
@@ -958,6 +1098,7 @@ func (a *App) loop() error {
 	for {
 		now := time.Now()
 		a.refreshTrayState()
+		a.stepSound()
 		if !now.Before(poll) {
 			poll = now.Add(pollEvery)
 			a.pollCompositor()
@@ -975,8 +1116,10 @@ func (a *App) loop() error {
 			a.raiseAll()
 		}
 
-		// Draw a frame if one is due and the snow is running.
-		active := !a.paused && !a.idle
+		// Draw a frame if one is due and the snow is running. In the
+		// SNOWTALE_NO_OVERLAY test mode there is nothing to draw — the
+		// loop only services signals, jobs and events.
+		active := !a.paused && !a.idle && !noOverlay
 		if active {
 			if !wasActive {
 				last, next = now, now
@@ -1038,6 +1181,8 @@ func (a *App) loop() error {
 					st.clean = 0
 				}
 			}
+		case job := <-a.jobs:
+			job()
 		case ev, ok := <-a.c.Events:
 			if !ok {
 				return a.c.Err()

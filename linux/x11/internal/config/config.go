@@ -100,10 +100,29 @@ type Config struct {
 	Buddies bool
 	// BuddyVisiting lets the buddies visit the other monitors by parachute.
 	BuddyVisiting bool
+	// BuddyCount is how many buddies walk the monitor in total (0 = none,
+	// distributed over the six kinds).
+	BuddyCount int
+	// BuddyVisitPace is how often the automatic visits happen: 0 少, 1 中, 2 多.
+	BuddyVisitPace int
+	// SweepInterval is the seconds between two automatic snow plow runs.
+	SweepInterval int
+	// SaveBattery caps the snow at the lightest density on battery.
+	SaveBattery bool
+	// PlowStyle picks the snow plow's paint job (0..3).
+	PlowStyle int
+	// PlowSpeed scales the plow's driving speed (0.5..2.2).
+	PlowSpeed float64
 	// OverFullscreen draws the snow over fullscreen windows too.
 	OverFullscreen bool
 	// Tray shows the StatusNotifierItem tray icon in the desktop panel.
 	Tray bool
+	// Sound enables the synthesized sound effects (bells, chimes, thuds).
+	Sound bool
+	// Music plays the bundled Christmas tracks in a loop.
+	Music bool
+	// SoundVolume is the playback volume of effects and music, 0-100.
+	SoundVolume int
 }
 
 // Default returns the settings used when no file exists.
@@ -129,8 +148,16 @@ func Default() Config {
 		SantaInterval:  600,
 		Buddies:        true,
 		BuddyVisiting:  true,
+		BuddyCount:     6,
+		BuddyVisitPace: 1,
+		SweepInterval:  180,
+		PlowStyle:      0,
+		PlowSpeed:      1.0,
 		OverFullscreen: true,
 		Tray:           true,
+		Sound:          false,
+		Music:          false,
+		SoundVolume:    40,
 	}
 }
 
@@ -194,8 +221,38 @@ func (c *Config) Normalize() []string {
 	default:
 		c.SantaInterval = 600
 	}
+	switch c.SweepInterval {
+	case 60, 180, 300, 600:
+	default:
+		c.SweepInterval = 180
+	}
+	if c.BuddyCount < 0 || c.BuddyCount > 12 {
+		v := clampInt(c.BuddyCount, 0, 12)
+		note("伙伴数量 %d 超出范围，已改为 %d", c.BuddyCount, v)
+		c.BuddyCount = v
+	}
+	if c.BuddyVisitPace < 0 || c.BuddyVisitPace > 2 {
+		v := clampInt(c.BuddyVisitPace, 0, 2)
+		note("串门频率 %d 超出范围，已改为 %d", c.BuddyVisitPace, v)
+		c.BuddyVisitPace = v
+	}
+	if c.PlowStyle < 0 || c.PlowStyle > 3 {
+		v := clampInt(c.PlowStyle, 0, 3)
+		note("铲雪车涂装 %d 超出范围，已改为 %d", c.PlowStyle, v)
+		c.PlowStyle = v
+	}
+	if c.PlowSpeed < 0.5 || c.PlowSpeed > 2.2 {
+		v := clampFloat(c.PlowSpeed, 0.5, 2.2)
+		note("铲雪车速度 %.2f 超出范围，已改为 %.2f", c.PlowSpeed, v)
+		c.PlowSpeed = v
+	}
 	if c.IdleSeconds < 0 {
 		c.IdleSeconds = 0
+	}
+	if c.SoundVolume < 0 || c.SoundVolume > 100 {
+		v := clampInt(c.SoundVolume, 0, 100)
+		note("音量 %d 超出范围，已改为 %d", c.SoundVolume, v)
+		c.SoundVolume = v
 	}
 	switch c.Transparency {
 	case TransparencyAuto, TransparencyARGB, TransparencyShape:
@@ -441,8 +498,17 @@ func Parse(data []byte) (Config, error) {
 	cfg.Santa = boolean("santa", cfg.Santa)
 	cfg.Buddies = boolean("buddies", cfg.Buddies)
 	cfg.BuddyVisiting = boolean("buddyvisiting", cfg.BuddyVisiting)
+	cfg.SaveBattery = boolean("savebattery", cfg.SaveBattery)
 	cfg.OverFullscreen = boolean("overfullscreen", cfg.OverFullscreen)
 	cfg.Tray = boolean("tray", cfg.Tray)
+	cfg.BuddyCount = int(num("buddycount", float64(cfg.BuddyCount)))
+	cfg.BuddyVisitPace = int(num("buddyvisitpace", float64(cfg.BuddyVisitPace)))
+	cfg.SweepInterval = int(num("sweepinterval", float64(cfg.SweepInterval)))
+	cfg.PlowStyle = int(num("plowstyle", float64(cfg.PlowStyle)))
+	cfg.PlowSpeed = num("plowspeed", cfg.PlowSpeed)
+	cfg.Sound = boolean("sound", cfg.Sound)
+	cfg.Music = boolean("music", cfg.Music)
+	cfg.SoundVolume = int(num("soundvolume", float64(cfg.SoundVolume)))
 	return cfg, parseErr
 }
 
@@ -485,13 +551,24 @@ func (c Config) MarshalJSON() ([]byte, error) {
 		SantaInterval  int      `json:"santaInterval"`
 		Buddies        bool     `json:"buddies"`
 		BuddyVisiting  bool     `json:"buddyVisiting"`
+		BuddyCount     int      `json:"buddyCount"`
+		BuddyVisitPace int      `json:"buddyVisitPace"`
+		SweepInterval  int      `json:"sweepInterval"`
+		SaveBattery    bool     `json:"saveBattery"`
+		PlowStyle      int      `json:"plowStyle"`
+		PlowSpeed      float64  `json:"plowSpeed"`
 		OverFullscreen bool     `json:"overFullscreen"`
 		Tray           bool     `json:"tray"`
+		Sound          bool     `json:"sound"`
+		Music          bool     `json:"music"`
+		SoundVolume    int      `json:"soundVolume"`
 	}{
 		c.Displays, c.Intensity, c.FlakeSize, c.Wind, c.Sway, c.FPS, c.Style,
 		c.IdleSeconds, c.Transparency, c.Scale, c.DriftDepth, c.SnowOnWindows,
 		c.Snowballs, c.AutoPlow, c.Garlands, c.Trees, c.Santa, c.SantaInterval,
-		c.Buddies, c.BuddyVisiting, c.OverFullscreen, c.Tray,
+		c.Buddies, c.BuddyVisiting, c.BuddyCount, c.BuddyVisitPace, c.SweepInterval,
+		c.SaveBattery, c.PlowStyle, c.PlowSpeed, c.OverFullscreen, c.Tray,
+		c.Sound, c.Music, c.SoundVolume,
 	}
 	if out.Displays == nil {
 		out.Displays = []string{}

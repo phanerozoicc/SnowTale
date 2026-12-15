@@ -1,6 +1,7 @@
 package tray
 
 import (
+	"strconv"
 	"strings"
 	"sync"
 
@@ -10,10 +11,13 @@ import (
 
 // Menu item ids. They are stable so that ItemsPropertiesUpdated can name
 // exactly one of them, and so a host that caches layouts keeps working.
+// Ranges leave a gap at the end for the "当前值" radio that appears when
+// the configured value matches none of the presets.
 const (
 	idPause       = 1
 	idDensity     = 10
 	idDensitySub  = 11 // first of four radio items: light, normal, heavy, blizzard
+	idDensityCur  = 19 // current-value radio of the density
 	idDisplays    = 20
 	idDisplaysSub = 21 // first of the per-monitor items, then 全部, then items per monitor
 	idFPS         = 40
@@ -25,6 +29,55 @@ const (
 	idStatPlows   = 54
 	idSepQuit     = 60
 	idQuit        = 70
+
+	idFlakeSize    = 100 // 雪花大小 submenu: 3 radios + current
+	idFlakeSizeSub = 101
+	idFlakeSizeCur = 109
+	idWind         = 110 // 风力风向 submenu: 4 radios + current
+	idWindSub      = 111
+	idWindCur      = 119
+	idWinSnow      = 120 // 窗口积雪 checkmark
+	idShakeOff     = 121 // 摇落积雪 action
+	idAutoPlow     = 122 // 自动铲雪 checkmark
+	idSweepNow     = 123 // 立即铲雪 action
+	idSnowballs    = 124 // 雪球雪人 checkmark
+	idBuildSnowman = 125 // 堆个雪人 action
+	idSnowBurst    = 126 // 暴雪爆发 action
+	idGarlands     = 130 // 顶部彩灯 checkmark
+	idTrees        = 131 // 圣诞树 checkmark
+	idSanta        = 132 // 圣诞老人 checkmark
+	idSantaInt     = 133 // 圣诞老人间隔 submenu: 4 radios + current
+	idSantaIntSub  = 134
+	idSantaIntCur  = 139
+	idSweepInt     = 140 // 铲雪间隔 submenu: 4 radios + current
+	idSweepIntSub  = 141
+	idSweepIntCur  = 149
+	idBuddies      = 150 // 伙伴 submenu: 5 radios (关/3/6/9/12)
+	idBuddiesSub   = 151
+	idVisiting     = 160 // 自动串门 submenu: 关/少/中/多
+	idVisitingSub  = 161
+	idIdle         = 170 // 空闲暂停 submenu: 关/1/5/10 分 + current
+	idIdleSub      = 171
+	idIdleCur      = 179
+	idOverFull     = 180 // 全屏覆盖 checkmark
+	idSaveBattery  = 181 // 省电模式 checkmark
+	idPlowStyle    = 182 // 铲雪车涂装 submenu: 4 radios
+	idPlowStyleSub = 183
+	idPlowSpeed    = 187 // 铲雪速度 submenu: 3 radios + current
+	idPlowSpeedSub = 188
+	idPlowSpeedCur = 195
+	idAutostart    = 196 // 开机自启 checkmark
+	idSoundFx      = 197 // 音效占位（音频尚未实现）
+	idMusic        = 198 // 音乐曲目占位
+)
+
+// separator ids, one per visual group; they carry no state.
+const (
+	idSepWeather = 80 + iota
+	idSepScenes
+	idSepBuddies
+	idSepSystem
+	idSepSound
 )
 
 // intensityPresets are the density radio items in menu order, matched
@@ -53,6 +106,8 @@ type Monitor struct {
 type State struct {
 	Paused        bool
 	Intensity     int
+	FlakeSize     float64
+	Wind          float64
 	FPS           int
 	Displays      []string // the raw config selection; empty means "all"
 	Monitors      []Monitor
@@ -60,6 +115,24 @@ type State struct {
 	SnowmenBuilt  int
 	PlowTrips     int
 	MonitorsKnown bool
+
+	SnowOnWindows  bool
+	AutoPlow       bool
+	Snowballs      bool
+	Garlands       bool
+	Trees          bool
+	Santa          bool
+	SantaInterval  int
+	SweepInterval  int
+	Buddies        bool
+	BuddyCount     int
+	BuddyVisiting  bool
+	BuddyVisitPace int
+	IdleSeconds    int
+	OverFullscreen bool
+	SaveBattery    bool
+	PlowStyle      int
+	PlowSpeed      float64
 }
 
 // layoutNode is one dbusmenu item as the spec's wire format: (ia{sv}av),
@@ -178,13 +251,140 @@ func (m *menu) rebuild(st State) {
 	}
 	rootChildren = append(rootChildren, pause)
 
-	density := make([]*node, len(intensityPresets))
+	density := make([]*node, 0, len(intensityPresets)+1)
+	matched := false
 	for i, p := range intensityPresets {
 		p := p
-		density[i] = radio(int32(idDensitySub+i), p.label, st.Intensity == p.value,
-			func() { t.setIntensity(p.value) })
+		on := st.Intensity == p.value
+		matched = matched || on
+		density = append(density, radio(int32(idDensitySub+i), p.label, on,
+			func() { t.setIntensity(p.value) }))
 	}
-	rootChildren = append(rootChildren, submenu(idDensity, "密度", density...))
+	if !matched && st.Intensity > 0 {
+		// A hand-edited value matches no preset: show it as its own
+		// selected radio so the menu does not look like nothing applies.
+		cur := st.Intensity
+		density = append(density, radio(idDensityCur, "当前："+itoa(cur), true,
+			func() { t.setIntensity(cur) }))
+	}
+	rootChildren = append(rootChildren, submenu(idDensity, "下雪强度", density...))
+
+	sizes := []struct {
+		label string
+		value float64
+	}{
+		{"小", 0.75}, {"标准", 1.0}, {"大", 1.4},
+	}
+	sizeItems := make([]*node, 0, len(sizes)+1)
+	sizeHit := false
+	for i, s := range sizes {
+		s := s
+		on := st.FlakeSize == s.value
+		sizeHit = sizeHit || on
+		sizeItems = append(sizeItems, radio(int32(idFlakeSizeSub+i), s.label, on,
+			func() { t.setFlakeSize(s.value) }))
+	}
+	if !sizeHit {
+		sizeItems = append(sizeItems, radio(idFlakeSizeCur,
+			"当前："+trimFloat(st.FlakeSize), true, func() { t.setFlakeSize(st.FlakeSize) }))
+	}
+	rootChildren = append(rootChildren, submenu(idFlakeSize, "雪花大小", sizeItems...))
+
+	winds := []struct {
+		label string
+		value float64
+	}{
+		{"静风", 0}, {"左风", -0.5}, {"右风", 0.5}, {"强风", 1.0},
+	}
+	windItems := make([]*node, 0, len(winds)+1)
+	windHit := false
+	for i, w := range winds {
+		w := w
+		on := st.Wind == w.value
+		windHit = windHit || on
+		windItems = append(windItems, radio(int32(idWindSub+i), w.label, on,
+			func() { t.setWind(w.value) }))
+	}
+	if !windHit {
+		windItems = append(windItems, radio(idWindCur,
+			"当前："+trimFloat(st.Wind), true, func() { t.setWind(st.Wind) }))
+	}
+	rootChildren = append(rootChildren, submenu(idWind, "风力风向", windItems...))
+
+	rootChildren = append(rootChildren, separator(idSepWeather))
+
+	rootChildren = append(rootChildren,
+		checkmark(idWinSnow, "窗口积雪", st.SnowOnWindows, t.toggleSnowOnWindows),
+		action(idShakeOff, "摇落积雪", t.shakeItOff),
+		checkmark(idAutoPlow, "自动铲雪", st.AutoPlow, t.toggleAutoPlow),
+		action(idSweepNow, "立即铲雪", t.sweepNow),
+		checkmark(idSnowballs, "雪球雪人", st.Snowballs, t.toggleSnowballs),
+		action(idBuildSnowman, "堆个雪人", t.buildSnowman),
+		action(idSnowBurst, "暴雪爆发", t.snowBurst),
+	)
+
+	sweepInts := []struct {
+		label string
+		value int
+	}{
+		{"1 分钟", 60}, {"3 分钟", 180}, {"5 分钟", 300}, {"10 分钟", 600},
+	}
+	sweepItems := intRadios(idSweepIntSub, idSweepIntCur, sweepInts, st.SweepInterval, t.setSweepInterval)
+	rootChildren = append(rootChildren, submenu(idSweepInt, "铲雪间隔", sweepItems...))
+
+	rootChildren = append(rootChildren, separator(idSepScenes))
+
+	rootChildren = append(rootChildren,
+		checkmark(idGarlands, "顶部彩灯", st.Garlands, t.toggleGarlands),
+		checkmark(idTrees, "圣诞树", st.Trees, t.toggleTrees),
+		checkmark(idSanta, "圣诞老人", st.Santa, t.toggleSanta),
+	)
+
+	santaInts := []struct {
+		label string
+		value int
+	}{
+		{"1 分钟", 60}, {"5 分钟", 300}, {"10 分钟", 600}, {"30 分钟", 1800},
+	}
+	santaItems := intRadios(idSantaIntSub, idSantaIntCur, santaInts, st.SantaInterval, t.setSantaInterval)
+	rootChildren = append(rootChildren, submenu(idSantaInt, "圣诞老人间隔", santaItems...))
+
+	rootChildren = append(rootChildren, separator(idSepBuddies))
+
+	buddyLevels := []int{0, 3, 6, 9, 12}
+	buddyItems := make([]*node, 0, len(buddyLevels))
+	for i, n := range buddyLevels {
+		n := n
+		label := itoa(n) + " 位"
+		if n == 0 {
+			label = "关"
+		}
+		on := st.BuddyCount == n && (n > 0) == st.Buddies
+		if n == 0 {
+			on = !st.Buddies || st.BuddyCount == 0
+		}
+		buddyItems = append(buddyItems, radio(int32(idBuddiesSub+i), label, on,
+			func() { t.setBuddyCount(n) }))
+	}
+	rootChildren = append(rootChildren, submenu(idBuddies, "伙伴", buddyItems...))
+
+	visitModes := []struct {
+		label string
+		en    bool
+		pace  int
+	}{
+		{"关", false, 1}, {"少", true, 0}, {"中", true, 1}, {"多", true, 2},
+	}
+	visitItems := make([]*node, 0, len(visitModes))
+	for i, m2 := range visitModes {
+		m2 := m2
+		on := st.BuddyVisiting == m2.en && (!m2.en || st.BuddyVisitPace == m2.pace)
+		visitItems = append(visitItems, radio(int32(idVisitingSub+i), m2.label, on,
+			func() { t.setVisiting(m2.en, m2.pace) }))
+	}
+	rootChildren = append(rootChildren, submenu(idVisiting, "自动串门", visitItems...))
+
+	rootChildren = append(rootChildren, separator(idSepSystem))
 
 	if st.MonitorsKnown && len(st.Monitors) > 1 {
 		items := []*node{}
@@ -207,6 +407,67 @@ func (m *menu) rebuild(st State) {
 	}
 	rootChildren = append(rootChildren, submenu(idFPS, "帧率", fps...))
 
+	idleOpts := []struct {
+		label string
+		value int
+	}{
+		{"关", 0}, {"1 分钟", 60}, {"5 分钟", 300}, {"10 分钟", 600},
+	}
+	idleItems := intRadios(idIdleSub, idIdleCur, idleOpts, st.IdleSeconds, t.setIdleSeconds)
+	rootChildren = append(rootChildren, submenu(idIdle, "空闲自动暂停", idleItems...))
+
+	rootChildren = append(rootChildren,
+		checkmark(idOverFull, "全屏窗口上也下雪", st.OverFullscreen, t.toggleOverFullscreen),
+		checkmark(idSaveBattery, "省电模式", st.SaveBattery, t.toggleSaveBattery),
+	)
+
+	plowStyles := []struct {
+		label string
+		value int
+	}{
+		{"经典黄", 0}, {"圣诞红", 1}, {"姜饼糖", 2}, {"冰晶雪", 3},
+	}
+	styleItems := make([]*node, 0, len(plowStyles))
+	for i, p := range plowStyles {
+		p := p
+		styleItems = append(styleItems, radio(int32(idPlowStyleSub+i), p.label, st.PlowStyle == p.value,
+			func() { t.setPlowStyle(p.value) }))
+	}
+	rootChildren = append(rootChildren, submenu(idPlowStyle, "铲雪车涂装", styleItems...))
+
+	plowSpeeds := []struct {
+		label string
+		value float64
+	}{
+		{"慢", 0.7}, {"标准", 1.0}, {"快", 1.6},
+	}
+	speedItems := make([]*node, 0, len(plowSpeeds)+1)
+	speedHit := false
+	for i, p := range plowSpeeds {
+		p := p
+		on := st.PlowSpeed == p.value
+		speedHit = speedHit || on
+		speedItems = append(speedItems, radio(int32(idPlowSpeedSub+i), p.label, on,
+			func() { t.setPlowSpeed(p.value) }))
+	}
+	if !speedHit {
+		speedItems = append(speedItems, radio(idPlowSpeedCur,
+			"当前："+trimFloat(st.PlowSpeed), true, func() { t.setPlowSpeed(st.PlowSpeed) }))
+	}
+	rootChildren = append(rootChildren, submenu(idPlowSpeed, "铲雪速度", speedItems...))
+
+	rootChildren = append(rootChildren,
+		checkmark(idAutostart, "开机自启", autostartEnabled(), t.toggleAutostart),
+	)
+
+	rootChildren = append(rootChildren, separator(idSepSound))
+
+	// 音效与音乐由音频功能补齐，先占位展示。
+	rootChildren = append(rootChildren,
+		passive(idSoundFx, "音效（即将推出）"),
+		passive(idMusic, "音乐曲目（即将推出）"),
+	)
+
 	rootChildren = append(rootChildren,
 		separator(idSepStats),
 		passive(idStatsHead, "今日统计"),
@@ -227,6 +488,41 @@ func (m *menu) rebuild(st State) {
 	m.mu.Lock()
 	m.root = root
 	m.mu.Unlock()
+}
+
+// action is a plain clickable item (not a toggle).
+func action(id int32, label string, act func()) *node {
+	n := standard(id, label)
+	n.action = act
+	return n
+}
+
+// intRadios builds one radio per option plus, when the current value
+// matches none of them, a selected "当前：…" radio that re-applies it.
+func intRadios(baseID, curID int32, opts []struct {
+	label string
+	value int
+}, cur int, set func(int)) []*node {
+	items := make([]*node, 0, len(opts)+1)
+	hit := false
+	for i, o := range opts {
+		o := o
+		on := cur == o.value
+		hit = hit || on
+		items = append(items, radio(baseID+int32(i), o.label, on, func() { set(o.value) }))
+	}
+	if !hit {
+		items = append(items, radio(curID, "当前："+itoa(cur), true, func() { set(cur) }))
+	}
+	return items
+}
+
+// trimFloat renders a small config float without trailing zeros.
+func trimFloat(x float64) string {
+	s := strconv.FormatFloat(x, 'f', 2, 64)
+	s = strings.TrimRight(s, "0")
+	s = strings.TrimRight(s, ".")
+	return s
 }
 
 func numLabel(label string, n int) string {

@@ -270,12 +270,33 @@ func buddyBox(b *Buddy) rectF {
 // walking or any action — a buddy is never truly static while alive.
 func buddyAnim(b *Buddy) bool { return true }
 
-// giftBox is the box of one dropped gift.
+// giftBox is the box of one dropped gift. Falling gifts tumble freely and
+// every state scales the art, so the box is the rotated, scaled extent of
+// the bowed box around (X, Y) — underestimating it leaves erased pixels
+// behind the moving gift, which read as trails on screen. The unwrap pop
+// grows the scale to 1.5x.
 func giftBox(g *Gift) rectF {
 	if g.Hidden {
 		return rectF{}
 	}
-	return rectF{g.X - 26, g.Y - 8, g.X + 26, g.Y + 50}
+	sc := g.Scale * 1.5
+	if sc < 1 {
+		sc = 1
+	}
+	// drawGiftArt 的未缩放范围：盒体 x ±10.5·h/2+…，蝴蝶结到 x ±7.3、
+	// y 顶端 +15.8、底端 -10.75；统一取旋转后的包围盒再加描边/AA 余量。
+	hw, hh := 11.7*sc, 11.0*sc
+	bow := 4.8 * sc // 蝴蝶结露出盒体的额外高度
+	c, sn := math.Cos(g.Rot), math.Sin(g.Rot)
+	if c < 0 {
+		c = -c
+	}
+	if sn < 0 {
+		sn = -sn
+	}
+	ex := hw*c + hh*sn + 2
+	ey := hh*c + hw*sn + 2
+	return rectF{g.X - ex, g.Y - ey, g.X + ex, g.Y + ey + bow}
 }
 
 func giftAnim(g *Gift) bool {
@@ -447,14 +468,29 @@ func (s *Scene) collectDamage() {
 
 	// Top effects and the meteor.
 	for _, fx := range s.Festive.Fx {
+		// sparkle 的光晕半径到 R·2.5，中心还要漂移 (Dx,Dy)；ring 最大
+		// 半径 16·5.5=88 加描边；mdust 光晕 R·2.2。
 		r := 12.0
 		if fx.Kind == "ring" {
-			r = 70
+			r = 92
+		} else if fx.Kind == "sparkle" {
+			r = fx.R*2.5 + math.Max(math.Abs(fx.Dx), math.Abs(fx.Dy)) + 3
+		} else if fx.Kind == "mdust" {
+			r = fx.R*2.2 + 3
 		}
 		d.fx.track(d, fx, rectF{fx.X - r, fx.Y - r, fx.X + r, fx.Y + r}, true, 1)
 	}
 	if m := s.Festive.Meteor; m != nil {
-		d.fx.track(d, m, rectF{m.X - 26, m.Y - 26, m.X + 26, m.Y + 26}, true, 1)
+		// drawMeteorArt 的光晕半径 8.5，但彗尾是拖到头后 -0.36·(Dx,Dy)
+		// 的粗线（速度分量最高 ±500/±195，尾端偏移可达 ±180/±70）。
+		// 损伤框必须连尾巴一起罩住，否则尾巴画进合并矩形后无处可擦。
+		tx := -m.Dx * 0.36
+		ty := -m.Dy * 0.36
+		x0 := math.Min(0, tx) - 13
+		x1 := math.Max(0, tx) + 13
+		y0 := math.Min(0, ty) - 13
+		y1 := math.Max(0, ty) + 13
+		d.fx.track(d, m, rectF{m.X + x0, m.Y + y0, m.X + x1, m.Y + y1}, true, 1)
 	}
 	d.fx.sweep(d)
 
@@ -464,7 +500,9 @@ func (s *Scene) collectDamage() {
 			d.plows.track(d, sw, rectF{sw.X - 100, sw.Y - 30, sw.X + 100, sw.Y + 70}, true, 1)
 		}
 		for _, sp := range s.Festive.Sparkles {
-			d.plows.track(d, sp, rectF{sp.X - 8, sp.Y - 8, sp.X + 8, sp.Y + 8}, true, 1)
+			// 光晕半径到 R·2≈6，位置本身随帧移动（擦除靠 prev∪cur 的
+			// 并集覆盖），半径余量 9 盖住光晕和 AA。
+			d.plows.track(d, sp, rectF{sp.X - 9, sp.Y - 9, sp.X + 9, sp.Y + 9}, true, 1)
 		}
 		if rn := s.Festive.Reindeer; rn != nil {
 			d.plows.track(d, rn, rectF{rn.X - 210, rn.Y - 50, rn.X + 210, rn.Y + 60}, true, 1)
@@ -497,10 +535,20 @@ func (s *Scene) trackPile(d *damage, g *damageGroup, p *Pile) {
 	if c0 < 0 {
 		return
 	}
-	// The strip is as tall as the highest snow of the dirty columns, with
-	// room for the rim glow above it.
-	maxH := 0.0
+	// The strip must cover everything the snowfall ever painted in these
+	// columns, not just what is there now: the erase pass starts from
+	// scratch inside the rectangle, so an art pixel painted by taller snow
+	// (or by a neighbour's slope before Relax levelled it) that falls
+	// outside the strip survives forever — the same ghost mechanism as the
+	// gift trails. The snowline rarely drops: grow the high-water mark,
+	// never shrink it. A plow wipe or a clear re-seeds it through the
+	// box-change union above (they zero the columns, shrinking nothing
+	// that was not already overpainted).
+	maxH := float64(p.hwater[c0])
 	for c := c0; c < c1; c++ {
+		if float64(p.hwater[c]) > maxH {
+			maxH = float64(p.hwater[c])
+		}
 		if float64(p.H[c]) > maxH {
 			maxH = float64(p.H[c])
 		}
@@ -606,9 +654,15 @@ func (s *Scene) VisibleScreenBoxes() []vec.Rect {
 		add(rectF{b.X0 - 80, b.Y0 - 80, b.X0 + 80, b.Y0 + 80})
 	}
 	for _, fx := range s.Festive.Fx {
+		// sparkle 的光晕半径到 R·2.5，中心还要漂移 (Dx,Dy)；ring 最大
+		// 半径 16·5.5=88 加描边；mdust 光晕 R·2.2。
 		r := 12.0
 		if fx.Kind == "ring" {
-			r = 70
+			r = 92
+		} else if fx.Kind == "sparkle" {
+			r = fx.R*2.5 + math.Max(math.Abs(fx.Dx), math.Abs(fx.Dy)) + 3
+		} else if fx.Kind == "mdust" {
+			r = fx.R*2.2 + 3
 		}
 		add(rectF{fx.X - r, fx.Y - r, fx.X + r, fx.Y + r})
 	}

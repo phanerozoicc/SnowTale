@@ -6,7 +6,7 @@ Ubuntu 22.04 有两个版本，按登录的会话选一个：
 | :--- | :--- | :--- |
 | 适用 | GNOME 42 桌面（Ubuntu 22.04 的默认桌面），Wayland 和 Xorg 会话 | Xorg 会话（登录界面选 “Ubuntu on Xorg”）以及其他 X11 桌面 |
 | 选择显示器 | 顶栏菜单或偏好设置里逐个勾选 | `--displays` 参数，或配置文件里的 `displays` |
-| 声音 | 没有声音，也没有音乐 | 没有声音，也没有音乐 |
+| 声音 | 音效与内置圣诞音乐（GStreamer） | 音效与内置圣诞音乐（pw-play/paplay/aplay，默认关闭，配置文件里的 `sound`、`music`、`soundVolume`） |
 | 真机建议 | **只建议 Wayland 会话用**；Xorg+NVIDIA 下不可用（见下文） | **Xorg 会话用这个** |
 | 安装 | `.deb` 安装包（见下一节），或 `linux/gnome-extension/install.sh` 从源码安装 | `.deb` 安装包（见下一节），或 `go build` |
 
@@ -132,7 +132,9 @@ kill -HUP  <PID>   # 重新读取配置文件
 kill -TERM <PID>   # 退出
 ```
 
-设置保存在 `$XDG_CONFIG_HOME/snowtale/config.json`（没有 `XDG_CONFIG_HOME` 时是 `~/.config/snowtale/config.json`）。启动时给出的参数优先于文件里的值；`--displays` 会把显示器选择写回文件（不想写回就加 `--no-save`）。文件里的键：`displays`、`intensity`、`flakeSize`、`wind`、`fps`、`style`、`idleSeconds`、`transparency`、`scale`、`tray`。`--save` 可以生成一份完整的文件作为模板。
+设置保存在 `$XDG_CONFIG_HOME/snowtale/config.json`（没有 `XDG_CONFIG_HOME` 时是 `~/.config/snowtale/config.json`）。启动时给出的参数优先于文件里的值；`--displays` 会把显示器选择写回文件（不想写回就加 `--no-save`）。文件里的键：`displays`、`intensity`、`flakeSize`、`wind`、`fps`、`style`、`idleSeconds`、`transparency`、`scale`、`tray`、`sound`、`music`、`soundVolume`。`--save` 可以生成一份完整的文件作为模板。
+
+音效和音乐默认都是关的（和 macOS 版一样，要在配置里明确打开）：`sound` 打开合成音效——圣诞老人雪橇飞行时的铃铛循环、雪球落地的闷响、雪人完工和礼物落地的铃声；`music` 循环播放包里的五首圣诞曲（Kevin MacLeod，CC-BY 4.0，Opus 格式，装在 `/usr/share/snowtale/audio/`）；`soundVolume`（0–100，默认 40）同时控制两者。播放是调用系统的命令行播放器，按 `pw-play`、`paplay`、`aplay` 的顺序挑第一个可用的；都没有就保持安静。只有 `aplay` 时音乐放不出来（它解不了 Opus），音效不受影响。音乐在下雪暂停（SIGUSR1）或空闲暂停时一起停。
 
 ### 注意
 
@@ -170,6 +172,7 @@ linux/
 └── x11/                      X11 版
     ├── main.go                命令行入口
     ├── internal/app/          主循环、每个显示器的覆盖窗口、背景快照、像素传输
+    ├── internal/audio/        音效合成与音乐播放（调用 pw-play/paplay/aplay）
     ├── internal/x11/          X 协议连接与所需扩展（Shape、MIT-SHM、RANDR、Composite）
     ├── internal/snow/         雪花模拟与渲染
     ├── internal/config/       配置文件

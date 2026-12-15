@@ -47,8 +47,12 @@ type Pile struct {
 
 	// Dirty-column tracking for the damage tracker: qh is the height of
 	// every column rounded to whole pixels as it was last reported, dc0/dc1
-	// the half-open range of columns that changed since.
+	// the half-open range of columns that changed since. hwater is the
+	// high-water mark of every column since it was last emptied: the erase
+	// strip must reach as high as the snow ever painted there, or slumped
+	// snow leaves ghosts of its taller self on screen.
 	qh      []int16
+	hwater  []float32
 	dc0     int
 	dc1     int
 	touched bool
@@ -82,6 +86,7 @@ func NewPile(minX, topY, width, maxH float64, allowMoundGrowth bool) *Pile {
 		dc0:              -1,
 	}
 	p.qh = make([]int16, n)
+	p.hwater = make([]float32, n)
 	p.ResetCaps()
 	return p
 }
@@ -109,6 +114,9 @@ func (p *Pile) note(c int) {
 		p.bc1 = c + 1
 	}
 	q := qHeight(p.H[c])
+	if p.H[c] > p.hwater[c] {
+		p.hwater[c] = p.H[c]
+	}
 	if q == p.qh[c] {
 		return
 	}
@@ -389,6 +397,7 @@ func (p *Pile) Clear() {
 			p.H[i] = 0
 			p.note(i)
 		}
+		p.hwater[i] = 0
 	}
 	p.Total = 0
 }
@@ -416,6 +425,7 @@ func (p *Pile) Wipe(fromX, toX float64) float64 {
 			p.H[c] = 0
 			p.note(c)
 		}
+		p.hwater[c] = 0
 	}
 	return taken
 }

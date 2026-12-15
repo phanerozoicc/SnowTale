@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -13,10 +14,26 @@ import (
 	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/config"
 )
 
+// Actions are the immediate, in-process effects the menu can trigger. The
+// app hands them in at startup; each runs on the app's main loop because
+// the scenes are not thread-safe. Nil means the item silently does
+// nothing (tests build a Tray without an app behind it).
+type Actions struct {
+	// SweepNow starts a snow plow run on every display right away.
+	SweepNow func()
+	// ShakeItOff releases every window pile as falling clumps, once.
+	ShakeItOff func()
+	// SnowBurst throws a burst of extra flakes into the sky.
+	SnowBurst func()
+	// BuildSnowman builds one three-tier snowman on the ground snow.
+	BuildSnowman func()
+}
+
 // Tray is the StatusNotifierItem of one running snowtale instance.
 type Tray struct {
 	configPath string
 	stateFn    func() State
+	actions    Actions
 
 	conn *dbus.Conn
 	name string
@@ -36,7 +53,7 @@ type Tray struct {
 // from any goroutine; the app keeps it a cheap read of a mutex-protected
 // snapshot. A missing session bus or watcher is not fatal to the caller:
 // New returns an error and the app simply runs without a tray.
-func New(configPath string, stateFn func() State) (*Tray, error) {
+func New(configPath string, stateFn func() State, actions Actions) (*Tray, error) {
 	// NoAutoStartup: a machine without a session bus should not have the
 	// app spawn dbus-launch just for a tray icon; the snow matters, not
 	// the menu.
@@ -55,6 +72,7 @@ func New(configPath string, stateFn func() State) (*Tray, error) {
 	t := &Tray{
 		configPath: configPath,
 		stateFn:    stateFn,
+		actions:    actions,
 		conn:       conn,
 		syncCh:     make(chan struct{}, 1),
 	}
@@ -262,7 +280,13 @@ func (t *Tray) emitUpdates(structural bool, stats []int32) {
 		updated = append(updated, itemProps{id, props})
 	}
 	if len(updated) > 0 {
-		removed := []string{} // the spec says as — an empty av would mistype the array
+		// removed is a(is) — (item id, property names) tuples, NOT as.
+		// (The appindicator shell destructures each entry as a tuple.)
+		type removedProps struct {
+			ID    int32
+			Names []string
+		}
+		removed := []removedProps{}
 		t.conn.Emit("/MenuBar", "com.canonical.dbusmenu.ItemsPropertiesUpdated", updated, removed)
 	}
 }
@@ -315,6 +339,175 @@ func (t *Tray) setIntensity(v int) {
 
 func (t *Tray) setFPS(v int) {
 	t.editConfig(func(c *config.Config) { c.FPS = v })
+}
+
+func (t *Tray) setFlakeSize(v float64) {
+	t.editConfig(func(c *config.Config) { c.FlakeSize = v })
+}
+
+func (t *Tray) setWind(v float64) {
+	t.editConfig(func(c *config.Config) { c.Wind = v })
+}
+
+func (t *Tray) toggleSnowOnWindows() {
+	t.editConfig(func(c *config.Config) { c.SnowOnWindows = !c.SnowOnWindows })
+}
+
+func (t *Tray) toggleAutoPlow() {
+	t.editConfig(func(c *config.Config) { c.AutoPlow = !c.AutoPlow })
+}
+
+func (t *Tray) toggleSnowballs() {
+	t.editConfig(func(c *config.Config) { c.Snowballs = !c.Snowballs })
+}
+
+func (t *Tray) toggleGarlands() {
+	t.editConfig(func(c *config.Config) { c.Garlands = !c.Garlands })
+}
+
+func (t *Tray) toggleTrees() {
+	t.editConfig(func(c *config.Config) { c.Trees = !c.Trees })
+}
+
+func (t *Tray) toggleSanta() {
+	t.editConfig(func(c *config.Config) { c.Santa = !c.Santa })
+}
+
+func (t *Tray) setSantaInterval(v int) {
+	t.editConfig(func(c *config.Config) { c.SantaInterval = v })
+}
+
+func (t *Tray) setSweepInterval(v int) {
+	t.editConfig(func(c *config.Config) { c.SweepInterval = v })
+}
+
+// setBuddyCount picks how many buddies walk the monitor; 关 (0) also turns
+// the master switch off, any positive count turns it back on.
+func (t *Tray) setBuddyCount(n int) {
+	t.editConfig(func(c *config.Config) {
+		c.BuddyCount = n
+		c.Buddies = n > 0
+	})
+}
+
+func (t *Tray) setVisiting(enabled bool, pace int) {
+	t.editConfig(func(c *config.Config) {
+		c.BuddyVisiting = enabled
+		c.BuddyVisitPace = pace
+	})
+}
+
+func (t *Tray) setIdleSeconds(v int) {
+	t.editConfig(func(c *config.Config) { c.IdleSeconds = v })
+}
+
+func (t *Tray) toggleOverFullscreen() {
+	t.editConfig(func(c *config.Config) { c.OverFullscreen = !c.OverFullscreen })
+}
+
+func (t *Tray) toggleSaveBattery() {
+	t.editConfig(func(c *config.Config) { c.SaveBattery = !c.SaveBattery })
+}
+
+func (t *Tray) setPlowStyle(v int) {
+	t.editConfig(func(c *config.Config) { c.PlowStyle = v })
+}
+
+func (t *Tray) setPlowSpeed(v float64) {
+	t.editConfig(func(c *config.Config) { c.PlowSpeed = v })
+}
+
+// --- immediate scene actions ---
+
+func (t *Tray) sweepNow() {
+	if t.actions.SweepNow != nil {
+		t.actions.SweepNow()
+	}
+}
+
+func (t *Tray) shakeItOff() {
+	if t.actions.ShakeItOff != nil {
+		t.actions.ShakeItOff()
+	}
+}
+
+func (t *Tray) snowBurst() {
+	if t.actions.SnowBurst != nil {
+		t.actions.SnowBurst()
+	}
+}
+
+func (t *Tray) buildSnowman() {
+	if t.actions.BuildSnowman != nil {
+		t.actions.BuildSnowman()
+	}
+}
+
+// --- autostart ---
+
+// autostartPath is the freedesktop autostart entry of this binary.
+func autostartPath() string {
+	dir := os.Getenv("XDG_CONFIG_HOME")
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return ""
+		}
+		dir = filepath.Join(home, ".config")
+	}
+	return filepath.Join(dir, "autostart", "snowtale.desktop")
+}
+
+// autostartEnabled reports whether the entry exists; the menu reads it live
+// so a file the user removed by hand shows up as off.
+func autostartEnabled() bool {
+	p := autostartPath()
+	if p == "" {
+		return false
+	}
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+// toggleAutostart writes or removes the autostart entry. It does not touch
+// the config file: the entry existing IS the setting.
+func (t *Tray) toggleAutostart() {
+	p := autostartPath()
+	if p == "" {
+		return
+	}
+	t.actionMu.Lock()
+	defer t.actionMu.Unlock()
+	if autostartEnabled() {
+		if err := os.Remove(p); err != nil {
+			log.Printf("无法删除开机自启项：%v", err)
+		} else {
+			log.Printf("开机自启已关闭")
+		}
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		log.Printf("无法确定程序路径，开机自启未开启：%v", err)
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		log.Printf("无法创建 autostart 目录：%v", err)
+		return
+	}
+	content := "[Desktop Entry]\n" +
+		"Type=Application\n" +
+		"Name=SnowTale\n" +
+		"Comment=Falling snow over the desktop\n" +
+		"Exec=" + exe + "\n" +
+		"Icon=snowtale\n" +
+		"Terminal=false\n" +
+		"X-GNOME-Autostart-enabled=true\n"
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		log.Printf("无法写入开机自启项：%v", err)
+		return
+	}
+	log.Printf("开机自启已开启：%s", p)
 }
 
 func (t *Tray) selectAllDisplays() {

@@ -527,8 +527,11 @@ func (cd *Coordinator) neighbor(scene *Scene, side int) *Scene {
 }
 
 // walkAcross (§6.3): a ground buddy pressed against a screen edge that a
-// visitable neighbour shares crosses over with p = 0.72 per frame. The
-// Linux port enters the target display by parachute.
+// visitable neighbour shares crosses over with p = 0.72 per frame, walking
+// in silently at the opposite edge — like the macOS original. Dropping by
+// parachute here instead put the newcomer right inside the re-trigger
+// zone (x ≤ 44): it kept migrating back and forth forever, and every
+// crossing popped a burst at the same corner — endless explosions.
 func (cd *Coordinator) walkAcross() {
 	settings := cd.settings()
 	if settings == nil || !settings.BuddyVisitingEnabled {
@@ -558,12 +561,14 @@ func (cd *Coordinator) walkAcross() {
 			if cd.rnd(0, 1) >= 0.72 {
 				continue
 			}
-			entryX := neighbor.Width - 16
+			entryX := neighbor.Width - 10
+			dir := -1.0
 			if side > 0 {
-				entryX = 16
+				entryX = 10
+				dir = 1
 			}
 			crew.RemoveSingleBuddy(b, false)
-			neighbor.Buddies.SpawnParachutingBuddy(b.Kind, entryX)
+			neighbor.Buddies.SpawnMigratedBuddy(b.Kind, entryX, 0, dir)
 		}
 	}
 }
