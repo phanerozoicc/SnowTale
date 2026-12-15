@@ -159,6 +159,8 @@ type damage struct {
 	bursts   elems
 	gifts    elems
 	buddies  elems
+	cannons  elems // the snowball cannons — they reach past the buddy's box
+	prizes   elems // the unwrapped mini prizes (positioned at the gift)
 	trees    elems
 	fx       elems
 	plows    elems
@@ -183,6 +185,8 @@ func newDamage() *damage {
 		bursts:   newElems(),
 		gifts:    newElems(),
 		buddies:  newElems(),
+		cannons:  newElems(),
+		prizes:   newElems(),
 		trees:    newElems(),
 		fx:       newElems(),
 		plows:    newElems(),
@@ -269,6 +273,33 @@ func buddyBox(b *Buddy) rectF {
 // buddyAnim reports whether a buddy repaints every frame: breathing,
 // walking or any action — a buddy is never truly static while alive.
 func buddyAnim(b *Buddy) bool { return true }
+
+// cannonBox is the box of one manned snowball cannon. The cannon is drawn
+// at (cn.X, cn.Y) — off to the side of the buddy, NOT inside the buddy's
+// box — with the barrel rotated up by the aim (0.34–0.70 rad), the pop-in
+// scale reaching 1.12×, the fade-out shrinking it and the recoil sliding
+// it 4.5 back. The barrel's local end (x 0..24, y ±7 around a pivot 11 up)
+// reaches about 27·1.24·1.12+4.5+aa ≈ 42 sideways of cn.X and about 35
+// up; the wheel and the back of the barrel reach about -11. Underestimating
+// this box was the pink-column bug: when a neighbour's damage merged with
+// the cannon area, the barrel painted through the merged clip, and the
+// buddy-only erase rect cut it off — red barrel pixels orphaned forever.
+func cannonBox(cn *Cannon) rectF {
+	back := -11.0 - 3
+	front := 42.0 + 3
+	x0, x1 := cn.X+cn.Dir*back, cn.X+cn.Dir*front
+	if x0 > x1 {
+		x0, x1 = x1, x0
+	}
+	return rectF{x0 - 2, cn.Y - 4, x1 + 2, cn.Y + 38}
+}
+
+// prizeBox is the box of one unwrapped mini prize: it rises 38, grows to
+// 1.15× and wiggles ±0.16 rad — the glow reaches 12·1.15·1.15 ≈ 16 plus
+// the wiggle tilt, so a 24 radius covers it everywhere along the rise.
+func prizeBox(p *MiniPrize) rectF {
+	return rectF{p.X - 24, p.Y - 24, p.X + 24, p.Y + 38 + 24}
+}
 
 // giftBox is the box of one dropped gift. Falling gifts tumble freely and
 // every state scales the art, so the box is the rotated, scaled extent of
@@ -418,8 +449,16 @@ func (s *Scene) collectDamage() {
 				q = 1 // a dragged buddy must stick to the cursor
 			}
 			d.buddies.track(d, b, buddyBox(b), !b.Hidden && buddyAnim(b), q)
+			if cn := b.Cannon; cn != nil {
+				d.cannons.track(d, cn, cannonBox(cn), true, 1)
+			}
+			if p := b.Prize; p != nil {
+				d.prizes.track(d, p, prizeBox(p), true, 1)
+			}
 		}
 		d.buddies.sweep(d)
+		d.cannons.sweep(d)
+		d.prizes.sweep(d)
 
 		for _, tr := range s.Festive.Trees {
 			d.trees.track(d, tr, treeBox(tr), !tr.Hidden && treeAnim(tr), 4)
@@ -430,6 +469,8 @@ func (s *Scene) collectDamage() {
 		d.balls.hideAll(d)
 		d.gifts.hideAll(d)
 		d.buddies.hideAll(d)
+		d.cannons.hideAll(d)
+		d.prizes.hideAll(d)
 		d.trees.hideAll(d)
 	}
 
@@ -566,9 +607,16 @@ func (s *Scene) trackPile(d *damage, g *damageGroup, p *Pile) {
 	if maxH < 1 {
 		maxH = 1 // a column that just emptied still has to be repainted
 	}
+	// Horizontally the strip must reach everything the bitmap re-render
+	// can change, not just the dirty columns: renderStrip expands its
+	// re-rendered pixel span ±3 past the column range (stroke caps and
+	// the AA fringe of the rim glow reach there), so a narrower damage
+	// strip leaves the framebuffer showing the pre-change rim/body edge
+	// pixels of the margins forever — golden rim smudges that no later
+	// repaint ever erases.
 	d.add(rectF{
-		p.MinX + float64(c0)*ColW - 1, p.TopY - 2,
-		p.MinX + float64(c1)*ColW + 1, p.TopY + maxH + 4,
+		p.MinX + float64(c0)*ColW - 3, p.TopY - 2,
+		p.MinX + float64(c1)*ColW + 3, p.TopY + maxH + 4,
 	})
 	p.ResetDirty()
 }
