@@ -19,6 +19,7 @@ import (
 	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/audio"
 	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/config"
 	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/display"
+	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/panel"
 	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/scene"
 	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/tray"
 	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/winlist"
@@ -106,6 +107,10 @@ type App struct {
 	// because the scenes are not thread-safe.
 	jobs chan func()
 
+	// panel is the settings window. It is created with the app and opens
+	// lazily when the tray menu's 设置… item is clicked.
+	panel *panel.Panel
+
 	// snd plays the sound effects and the music through the first
 	// available command-line player; sndWatch diffs the scenes once per
 	// frame for the events the scene does not report itself. Both are nil
@@ -192,6 +197,15 @@ func (a *App) run() error {
 	a.applySettings()
 	a.crew = scene.NewCoordinator(func() *scene.Settings { return settingsOf(a) }, uint32(a.seed))
 	a.sched = scene.NewScheduler(func() []*scene.Scene { return scenesOf(a) }, func() *scene.Settings { return settingsOf(a) })
+	act := a.trayActions()
+	a.panel = panel.New(a.c, panel.Hooks{
+		State:        a.readTrayState,
+		ConfigPath:   a.opt.ConfigPath,
+		SweepNow:     act.SweepNow,
+		ShakeItOff:   act.ShakeItOff,
+		SnowBurst:    act.SnowBurst,
+		BuildSnowman: act.BuildSnowman,
+	})
 	if err := a.setup(); err != nil {
 		return err
 	}
@@ -293,6 +307,11 @@ func (a *App) trayActions() tray.Actions {
 				log.Printf("堆个雪人：%d 个显示器各堆了一个雪人", n)
 			})
 		},
+		OpenSettings: func() {
+			// The dbus handler runs on its own goroutine; the window is
+			// opened on the main loop like everything else that touches X.
+			a.enqueue(func() { a.panel.Open() })
+		},
 	}
 }
 
@@ -333,6 +352,8 @@ func (a *App) refreshTrayState() {
 		SaveBattery:    a.cfg.SaveBattery,
 		PlowStyle:      a.cfg.PlowStyle,
 		PlowSpeed:      a.cfg.PlowSpeed,
+		Sound:          a.cfg.Sound,
+		Music:          a.cfg.Music,
 	}
 	for _, o := range a.over {
 		st.FlakesToday += o.sc.Stats.FlakesToday
@@ -1004,6 +1025,10 @@ func (a *App) reload() {
 		a.tray = nil
 	}
 	a.syncTray()
+	if a.panel != nil {
+		// The window shows the same values the reload just applied.
+		a.panel.Refresh()
+	}
 	log.Printf("配置已重新加载：%s", describeConfig(cfg))
 }
 
@@ -1052,6 +1077,9 @@ func styleName(style string) string {
 // shutdown takes the snow off the screen and frees everything.
 func (a *App) shutdown() {
 	a.stopSound()
+	if a.panel != nil {
+		a.panel.Close()
+	}
 	if a.tray != nil {
 		a.tray.Close()
 		a.tray = nil
@@ -1104,6 +1132,9 @@ func (a *App) loop() error {
 			a.pollCompositor()
 			a.pollIdle()
 			a.pollWindows()
+			if a.panel != nil {
+				a.panel.Tick()
+			}
 		}
 		if !rrDue.IsZero() && !now.Before(rrDue) {
 			rrDue = time.Time{}
@@ -1299,6 +1330,9 @@ func adapt(interval *time.Duration, base time.Duration, now time.Time, st *stats
 
 // onEvent dispatches one X event.
 func (a *App) onEvent(ev x11.Event, rrDue, raiseDue *time.Time) {
+	if a.panel != nil && a.panel.HandleEvent(ev) {
+		return
+	}
 	switch {
 	case ev.Type == genericEvent:
 		if ext, _, ok := ev.Generic(); ok && ext == a.rrBase {

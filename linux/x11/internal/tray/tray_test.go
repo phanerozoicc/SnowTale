@@ -139,13 +139,8 @@ func TestLayoutStructure(t *testing.T) {
 	if toggle(idPause) != 1 {
 		t.Errorf("snowing: pause toggle-state = %d, want 1", toggle(idPause))
 	}
-	if label(idDensitySub) != "小" || label(idDensitySub+1) != "中" ||
-		label(idDensitySub+2) != "大" || label(idDensitySub+3) != "暴雪" {
-		t.Errorf("density labels wrong: %q %q %q %q",
-			label(idDensitySub), label(idDensitySub+1), label(idDensitySub+2), label(idDensitySub+3))
-	}
-	if toggle(idDensitySub+1) != 1 || toggle(idDensitySub) != 0 {
-		t.Errorf("normal intensity should check 中 only")
+	if label(idSettings) != "设置…" {
+		t.Errorf("settings label = %q", label(idSettings))
 	}
 	if label(idDisplaysSub) != "全部" {
 		t.Errorf("first display item = %q", label(idDisplaysSub))
@@ -159,9 +154,6 @@ func TestLayoutStructure(t *testing.T) {
 	if toggle(idDisplaysSub+1) != 1 || toggle(idDisplaysSub+2) != 0 {
 		t.Errorf("monitor checks wrong")
 	}
-	if toggle(idFPSSub+1) != 1 || toggle(idFPSSub) != 0 {
-		t.Errorf("60 fps should be checked")
-	}
 	if label(idStatFlakes) != "落地雪花 42" {
 		t.Errorf("flakes label = %q", label(idStatFlakes))
 	}
@@ -173,6 +165,34 @@ func TestLayoutStructure(t *testing.T) {
 	}
 	if label(idQuit) != "退出" {
 		t.Errorf("quit label = %q", label(idQuit))
+	}
+
+	// The menu is deliberately small: everything beyond pause, displays,
+	// settings, the stats and quit lives in the settings window.
+	root := byID[0]
+	ids := []int32{}
+	for _, cv := range root.Children {
+		var child struct {
+			ID       int32
+			Props    map[string]dbus.Variant
+			Children []dbus.Variant
+		}
+		if err := dbus.Store([]interface{}{cv.Value()}, &child); err != nil {
+			t.Fatalf("decode root child: %v", err)
+		}
+		ids = append(ids, child.ID)
+	}
+	want := []int32{idPause, idDisplays, idSettings, idSepStats, idStatsHead,
+		idStatFlakes, idStatSnowmen, idStatPlows, idSepQuit, idQuit}
+	if len(ids) != len(want) {
+		t.Errorf("root children = %v, want exactly %v", ids, want)
+	} else {
+		for i := range want {
+			if ids[i] != want[i] {
+				t.Errorf("root children = %v, want %v", ids, want)
+				break
+			}
+		}
 	}
 }
 
@@ -305,10 +325,10 @@ func TestRevisionBumps(t *testing.T) {
 	tr := &Tray{stateFn: func() State { return st }}
 	m := newMenu(tr)
 	rev0, _, _ := m.GetLayout(0, -1, nil)
-	st.Intensity = config.Presets["blizzard"]
+	st.Paused = true
 	structural, _ := m.rebuildAndDiff(st)
 	if !structural {
-		t.Fatal("changing intensity did not count as a structural change")
+		t.Fatal("pausing did not count as a structural change")
 	}
 	_ = rev0
 }

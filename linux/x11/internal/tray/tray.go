@@ -27,6 +27,8 @@ type Actions struct {
 	SnowBurst func()
 	// BuildSnowman builds one three-tier snowman on the ground snow.
 	BuildSnowman func()
+	// OpenSettings opens the settings window (or raises it when open).
+	OpenSettings func()
 }
 
 // Tray is the StatusNotifierItem of one running snowtale instance.
@@ -39,8 +41,6 @@ type Tray struct {
 	name string
 	sni  *sniObject
 	menu *menu
-
-	actionMu sync.Mutex // serializes config write + SIGHUP sequences
 
 	syncCh       chan struct{} // non-blocking wake-up after a menu click
 	iconMu       sync.Mutex
@@ -312,135 +312,45 @@ func (t *Tray) quit() {
 	signal(syscall.SIGTERM)
 }
 
+// openSettings is the menu's 设置… item.
+func (t *Tray) openSettings() {
+	if t.actions.OpenSettings != nil {
+		t.actions.OpenSettings()
+	}
+}
+
 // editConfig applies one change to the config file and makes the app pick
 // it up: write first (the reload reads the file), then SIGHUP. Edits are
 // serialized because two clicks in quick succession would otherwise race
 // the read-modify-write.
 func (t *Tray) editConfig(change func(*config.Config)) {
-	t.actionMu.Lock()
-	defer t.actionMu.Unlock()
-	cfg, _, err := config.Load(t.configPath)
+	EditConfig(t.configPath, change)
+}
+
+// configMu serializes every config edit of the process: the tray menu's
+// dbus handlers and the settings window's controls can both be mid-edit
+// at the same time.
+var configMu sync.Mutex
+
+// EditConfig applies one change to the config file and makes the app pick
+// it up: write first (the reload reads the file), then SIGHUP. It is the
+// settings window's entry point as well as the menu's, so it lives at
+// package level.
+func EditConfig(configPath string, change func(*config.Config)) {
+	configMu.Lock()
+	defer configMu.Unlock()
+	cfg, _, err := config.Load(configPath)
 	if err != nil {
-		log.Printf("托盘：读取配置失败，菜单改动没有保存：%v", err)
+		log.Printf("设置：读取配置失败，改动没有保存：%v", err)
 		return
 	}
 	change(&cfg)
 	cfg.Normalize()
-	if err := config.Save(t.configPath, cfg); err != nil {
-		log.Printf("托盘：保存配置失败：%v", err)
+	if err := config.Save(configPath, cfg); err != nil {
+		log.Printf("设置：保存配置失败：%v", err)
 		return
 	}
 	signal(syscall.SIGHUP)
-}
-
-func (t *Tray) setIntensity(v int) {
-	t.editConfig(func(c *config.Config) { c.Intensity = v })
-}
-
-func (t *Tray) setFPS(v int) {
-	t.editConfig(func(c *config.Config) { c.FPS = v })
-}
-
-func (t *Tray) setFlakeSize(v float64) {
-	t.editConfig(func(c *config.Config) { c.FlakeSize = v })
-}
-
-func (t *Tray) setWind(v float64) {
-	t.editConfig(func(c *config.Config) { c.Wind = v })
-}
-
-func (t *Tray) toggleSnowOnWindows() {
-	t.editConfig(func(c *config.Config) { c.SnowOnWindows = !c.SnowOnWindows })
-}
-
-func (t *Tray) toggleAutoPlow() {
-	t.editConfig(func(c *config.Config) { c.AutoPlow = !c.AutoPlow })
-}
-
-func (t *Tray) toggleSnowballs() {
-	t.editConfig(func(c *config.Config) { c.Snowballs = !c.Snowballs })
-}
-
-func (t *Tray) toggleGarlands() {
-	t.editConfig(func(c *config.Config) { c.Garlands = !c.Garlands })
-}
-
-func (t *Tray) toggleTrees() {
-	t.editConfig(func(c *config.Config) { c.Trees = !c.Trees })
-}
-
-func (t *Tray) toggleSanta() {
-	t.editConfig(func(c *config.Config) { c.Santa = !c.Santa })
-}
-
-func (t *Tray) setSantaInterval(v int) {
-	t.editConfig(func(c *config.Config) { c.SantaInterval = v })
-}
-
-func (t *Tray) setSweepInterval(v int) {
-	t.editConfig(func(c *config.Config) { c.SweepInterval = v })
-}
-
-// setBuddyCount picks how many buddies walk the monitor; 关 (0) also turns
-// the master switch off, any positive count turns it back on.
-func (t *Tray) setBuddyCount(n int) {
-	t.editConfig(func(c *config.Config) {
-		c.BuddyCount = n
-		c.Buddies = n > 0
-	})
-}
-
-func (t *Tray) setVisiting(enabled bool, pace int) {
-	t.editConfig(func(c *config.Config) {
-		c.BuddyVisiting = enabled
-		c.BuddyVisitPace = pace
-	})
-}
-
-func (t *Tray) setIdleSeconds(v int) {
-	t.editConfig(func(c *config.Config) { c.IdleSeconds = v })
-}
-
-func (t *Tray) toggleOverFullscreen() {
-	t.editConfig(func(c *config.Config) { c.OverFullscreen = !c.OverFullscreen })
-}
-
-func (t *Tray) toggleSaveBattery() {
-	t.editConfig(func(c *config.Config) { c.SaveBattery = !c.SaveBattery })
-}
-
-func (t *Tray) setPlowStyle(v int) {
-	t.editConfig(func(c *config.Config) { c.PlowStyle = v })
-}
-
-func (t *Tray) setPlowSpeed(v float64) {
-	t.editConfig(func(c *config.Config) { c.PlowSpeed = v })
-}
-
-// --- immediate scene actions ---
-
-func (t *Tray) sweepNow() {
-	if t.actions.SweepNow != nil {
-		t.actions.SweepNow()
-	}
-}
-
-func (t *Tray) shakeItOff() {
-	if t.actions.ShakeItOff != nil {
-		t.actions.ShakeItOff()
-	}
-}
-
-func (t *Tray) snowBurst() {
-	if t.actions.SnowBurst != nil {
-		t.actions.SnowBurst()
-	}
-}
-
-func (t *Tray) buildSnowman() {
-	if t.actions.BuildSnowman != nil {
-		t.actions.BuildSnowman()
-	}
 }
 
 // --- autostart ---
@@ -458,9 +368,9 @@ func autostartPath() string {
 	return filepath.Join(dir, "autostart", "snowtale.desktop")
 }
 
-// autostartEnabled reports whether the entry exists; the menu reads it live
+// AutostartEnabled reports whether the entry exists; callers read it live
 // so a file the user removed by hand shows up as off.
-func autostartEnabled() bool {
+func AutostartEnabled() bool {
 	p := autostartPath()
 	if p == "" {
 		return false
@@ -469,16 +379,16 @@ func autostartEnabled() bool {
 	return err == nil
 }
 
-// toggleAutostart writes or removes the autostart entry. It does not touch
+// ToggleAutostart writes or removes the autostart entry. It does not touch
 // the config file: the entry existing IS the setting.
-func (t *Tray) toggleAutostart() {
+func ToggleAutostart() {
 	p := autostartPath()
 	if p == "" {
 		return
 	}
-	t.actionMu.Lock()
-	defer t.actionMu.Unlock()
-	if autostartEnabled() {
+	configMu.Lock()
+	defer configMu.Unlock()
+	if AutostartEnabled() {
 		if err := os.Remove(p); err != nil {
 			log.Printf("无法删除开机自启项：%v", err)
 		} else {

@@ -642,7 +642,10 @@ func (c *Conn) readLoop() {
 			if atomic.LoadInt32(&c.shmFirst) != 0 && int32(buf[0]&0x7f) == atomic.LoadInt32(&c.shmFirst) {
 				atomic.AddInt32(&c.shmDone, 1)
 			}
-			c.pushEvent(Event{Type: buf[0], Data: buf})
+			// The high bit marks events sent by another client with
+			// SendEvent (WM_DELETE_WINDOW and the other WM_PROTOCOLS
+			// messages arrive exactly like this).
+			c.pushEvent(Event{Type: buf[0] & 0x7f, Data: buf})
 		}
 	}
 }

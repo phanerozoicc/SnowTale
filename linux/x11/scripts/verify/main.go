@@ -194,6 +194,27 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "trayclick" {
+		if err := trayclick(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "verify:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "winclose" {
+		if err := winclose(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "verify:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "menutree" {
+		if err := menutree(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "verify:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	flagA := flag.String("a", "", "first screenshot (PNG)")
 	flagB := flag.String("b", "", "second screenshot, taken a moment later (PNG)")
 	flagC := flag.String("c", "", "third screenshot, taken after -b (PNG)")

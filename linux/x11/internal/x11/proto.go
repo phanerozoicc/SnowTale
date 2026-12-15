@@ -264,10 +264,10 @@ const (
 	DestroyNotify    = 16
 	UnmapNotify      = 17
 	MapNotify        = 18
-	ConfigureNotify  = 21
+	ConfigureNotify  = 22
 	PropertyNotify   = 28
-	CirculateNotify  = 22
-	ClientMessage    = 32
+	CirculateNotify  = 26
+	ClientMessage    = 33
 )
 
 // GrabMode values (GrabPointer).
@@ -862,3 +862,73 @@ func ParseConfigureNotify(b []byte) ConfigureNotifyEvent {
 // events we consume: MapNotify, UnmapNotify, DestroyNotify, ConfigureNotify,
 // PropertyNotify, Expose).
 func EventWindow(b []byte) uint32 { return le.Uint32(b[4:]) }
+
+// --- window-manager integration -------------------------------------------
+
+// SendEvent delivers an event to another client, as if it came from the
+// server. This is how WM_DELETE_WINDOW and the other WM_PROTOCOLS messages
+// reach a window. propagate carries the third byte of the wire format.
+func (c *Conn) SendEvent(dst uint32, propagate bool, eventMask uint32, event []byte) error {
+	if len(event) != 32 {
+		return errors.New("SendEvent: 事件必须是 32 字节")
+	}
+	r := newReq(25, 10)
+	if propagate {
+		r.u8(1, 1)
+	}
+	r.u32(4, dst)
+	r.u32(8, eventMask)
+	copy(r.b[12:], event)
+	r.hi = len(r.b)
+	return c.send(r.bytes())
+}
+
+// SetInputFocus moves the keyboard focus (core request 42). revertTo is
+// RevertToNone/Parent/PointerRoot.
+func (c *Conn) SetInputFocus(win uint32, revertTo byte, time uint32) error {
+	r := newReq(42, 2)
+	r.u8(1, revertTo)
+	r.u32(4, win)
+	r.u32(8, time)
+	return c.send(r.bytes())
+}
+
+// RevertTo values of SetInputFocus.
+const (
+	RevertToNone        byte = 0
+	RevertToPointerRoot byte = 1
+	RevertToParent      byte = 2
+)
+
+// ClientMessageEvent decodes the payload of a ClientMessage: the type atom
+// and, for format 32, the first data element (the protocol atom of a
+// WM_PROTOCOLS message, a window id of an activation message, ...).
+func ClientMessageEvent(b []byte) (window, typ, data0 uint32, format byte) {
+	if len(b) < 32 {
+		return 0, 0, 0, 0
+	}
+	return le.Uint32(b[4:]), le.Uint32(b[8:]), le.Uint32(b[12:]), b[1]
+}
+
+// NewClientMessage builds the 32-byte event body of a format-32
+// ClientMessage, ready for SendEvent.
+func NewClientMessage(win, typ uint32, data [5]uint32) []byte {
+	b := make([]byte, 32)
+	b[0], b[1] = ClientMessage, 32
+	le.PutUint32(b[4:], win)
+	le.PutUint32(b[8:], typ)
+	for i, d := range data {
+		le.PutUint32(b[12+i*4:], d)
+	}
+	return b
+}
+
+// ExposeCount returns the count field of an Expose event: zero means no
+// further expose events of this region follow, which is when a redraw is
+// worth doing.
+func ExposeCount(b []byte) int {
+	if len(b) < 18 {
+		return 0
+	}
+	return int(le.Uint16(b[16:]))
+}
