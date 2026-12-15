@@ -38,11 +38,9 @@
 
 ## 没做完的事
 
-### 1. 发 v1.7.1 —— 进行中（2026-12-15 晚）
+### 1. v1.7.1 —— 已发布（2026-12-15）
 
-标签 `v1.7.1` 已推送（指向 `586b4f1`），Release 工作流在跑。Linux 包全部通过；**macOS 构建两次因 GitHub 的 macos-26 runner 容量不足排队 15 分钟超时**（`The job was not acquired by Runner of type hosted`），不是代码问题。如果第三次还排不上：换个时间段重跑 `gh run rerun <run-id> --failed`，或把 `.github/workflows/macos.yml` 的 `runs-on` 临时改成 `macos-15`/`macos-latest` 试试（macos-26 是 beta 代际，容量最紧张）。
-
-Release 是草稿——构建全绿后到 Releases 页面检查一遍再点 Publish。
+<https://github.com/phanerozoicc/SnowTale/releases/tag/v1.7.1>。注意：`macos-26` runner 当晚容量枯竭三次排队超时，已把 `.github/workflows/macos.yml` 换成 `macos-15`——macos-26 只是构建机型号，产物仍面向 macOS 13+，不影响兼容性。下次发版前如果 macos-26 恢复容量可以换回去（beta 代际 runner 更新，但不是必须）。
 
 ### 2. 发版之后回 Mac 上确认
 
