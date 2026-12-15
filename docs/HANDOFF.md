@@ -38,23 +38,11 @@
 
 ## 没做完的事
 
-### 1. 发 v1.7.1 —— 在 Linux 上就能做（**暂缓**：等 X11 真机验证通过后一起发）
+### 1. 发 v1.7.1 —— 进行中（2026-12-15 晚）
 
-macOS 安装包由 GitHub 的 macOS 机器编译，本机只需要 git 和登录过的 `gh`。**2026-12-14 决定**：X11 完整场景（`fc1a6e6`）正在做 CPU 优化与实机验证，1.7.1 推迟到验证通过后发布，发版说明要同时写 macOS 修复和 Linux 完整场景。注意 `linux/x11/main.go` 的 `const Version` 已经是 1.7.1（检查 `git log` 确认是哪次提的）。
+标签 `v1.7.1` 已推送（指向 `586b4f1`），Release 工作流在跑。Linux 包全部通过；**macOS 构建两次因 GitHub 的 macos-26 runner 容量不足排队 15 分钟超时**（`The job was not acquired by Runner of type hosted`），不是代码问题。如果第三次还排不上：换个时间段重跑 `gh run rerun <run-id> --failed`，或把 `.github/workflows/macos.yml` 的 `runs-on` 临时改成 `macos-15`/`macos-latest` 试试（macos-26 是 beta 代际，容量最紧张）。
 
-1. **改发版说明。** `.github/workflows/release.yml` 的「写 Release 说明」一步里还是 1.7.0 的文案，换成 1.7.1 的：修了什么，伙伴团和自动串门怎么用。
-2. **改版本号**：`package.json` 的 `"version"` 和 `linux/x11/main.go` 的 `const Version`，然后运行 `bash dev/check-versions.sh 1.7.1`。
-3. **先推 `main`**，等 macOS 和 Linux 两个工作流都通过。
-4. **再单独推标签**（和 `main` 一起推的话，两个工作流会各多跑一遍）：
-
-   ```bash
-   git tag -a v1.7.1 -m "SnowTale v1.7.1"
-   git push origin v1.7.1
-   gh run watch          # 等 Release 工作流跑完
-   gh release view v1.7.1
-   ```
-
-5. **注意**：仓库变量 `RELEASE_DRAFT` 现在是 `false`，Release 一建好就是公开的。想先看草稿再发布，先执行 `gh variable set RELEASE_DRAFT --body true`。
+Release 是草稿——构建全绿后到 Releases 页面检查一遍再点 Publish。
 
 ### 2. 发版之后回 Mac 上确认
 
