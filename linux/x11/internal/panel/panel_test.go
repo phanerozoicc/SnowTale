@@ -39,7 +39,9 @@ func TestLayoutFits(t *testing.T) {
 		if len(hits) == 0 {
 			t.Fatal("no hits")
 		}
-		win := image.Rect(0, 0, WinW, WinH)
+		// The window height follows the content: the fit test measures
+		// against the height the layout itself computed.
+		win := image.Rect(0, 0, WinW, geo.height)
 		for i, h := range hits {
 			if !h.r.In(win) {
 				t.Errorf("%d monitors: hit %d (%v) leaves the window: %v", len(mons), i, h.kind, h.r)
@@ -53,8 +55,8 @@ func TestLayoutFits(t *testing.T) {
 				}
 			}
 		}
-		if geo.statsY+20 > WinH {
-			t.Errorf("%d monitors: stats line at y=%d does not fit the window height %d", len(mons), geo.statsY, WinH)
+		if geo.statsY+20 > geo.height {
+			t.Errorf("%d monitors: stats line at y=%d does not fit the window height %d", len(mons), geo.statsY, geo.height)
 		}
 	}
 }
@@ -245,12 +247,12 @@ func TestSingleMonitorHidesSection(t *testing.T) {
 	if rows := displayRows(twoMons()[:1]); rows != 0 {
 		t.Errorf("one monitor: displayRows = %d, want 0", rows)
 	}
-	if rows := displayRows(twoMons()); rows != 1 {
-		t.Errorf("two monitors: displayRows = %d, want 1", rows)
+	if rows := displayRows(twoMons()); rows != 2 {
+		t.Errorf("two monitors: displayRows = %d, want 2 (one row per monitor, stacked vertically)", rows)
 	}
 	three := append(twoMons(), tray.Monitor{Name: "DP-1"})
-	if rows := displayRows(three); rows != 2 {
-		t.Errorf("three monitors: displayRows = %d, want 2", rows)
+	if rows := displayRows(three); rows != 3 {
+		t.Errorf("three monitors: displayRows = %d, want 3", rows)
 	}
 }
 

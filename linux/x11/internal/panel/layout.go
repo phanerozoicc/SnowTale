@@ -39,7 +39,7 @@ type hit struct {
 type layoutGeo struct {
 	sliderY  [3]int
 	togglesY int // first toggle row; two columns of six
-	dispY    int // first display row; two columns of dispRows rows
+	dispY    int // first display row; one full-width row per monitor
 	dispRows int
 	radioY   [8]int
 	sep1Y    int
@@ -47,6 +47,7 @@ type layoutGeo struct {
 	sep3Y    int // valid only with dispRows > 0
 	buttonsY int
 	statsY   int
+	height   int // the content height the window must have
 }
 
 // toggleRowH and radioRowH are the row pitches of the toggle columns and
@@ -60,10 +61,8 @@ const (
 )
 
 // computeLayout derives every y coordinate from the number of display
-// rows. Two display rows (four monitors in two columns) is the most the
-// window fits: with more monitors the lower rows and eventually the
-// controls below them clip out of the window — rare enough (the config
-// file remains the escape hatch) that the window stays fixed-size.
+// rows. The window height follows the content, so any monitor count
+// fits: one row per monitor, stacked vertically.
 func computeLayout(dispRows int) layoutGeo {
 	var g layoutGeo
 	g.dispRows = dispRows
@@ -98,9 +97,11 @@ func computeLayout(dispRows int) layoutGeo {
 	y += 10
 	g.buttonsY = y
 	y += buttonH
-	// The stats line anchors at the bottom edge rather than floating with
-	// the display section: the gap above it absorbs the dynamic part.
-	g.statsY = WinH - statsPad
+	// The window is exactly as tall as the content: the stats line sits
+	// right under the buttons and the height derives from it. More
+	// monitors simply mean a taller window.
+	g.statsY = y + 6
+	g.height = g.statsY + statsPad
 	return g
 }
 
@@ -171,14 +172,15 @@ func monitorLabel(m tray.Monitor) string {
 	return s
 }
 
-// displayRows is the display section's row count for a monitor list: two
-// columns, and — like the tray menu before it — no section at all when a
-// single monitor leaves nothing to choose.
+// displayRows is the display section's row count for a monitor list: one
+// row per monitor, stacked vertically — the labels are long enough that two
+// columns overlap — and, like the tray menu before it, no section at all
+// when a single monitor leaves nothing to choose.
 func displayRows(mons []tray.Monitor) int {
 	if len(mons) < 2 {
 		return 0
 	}
-	return (len(mons) + 1) / 2
+	return len(mons)
 }
 
 // buildLayout computes the geometry and every hit rectangle for a monitor
@@ -215,18 +217,15 @@ func buildLayout(mons []tray.Monitor) ([]hit, layoutGeo) {
 		})
 	}
 
-	// Displays: the same switch layout as the toggles, one chip per
-	// monitor. Order matches the monitor list.
+	// Displays: one full-width chip per row, vertically stacked. Order
+	// matches the monitor list.
 	if len(mons) > 1 {
 		for i := range mons {
-			col := i % 2
-			row := i / 2
-			x := margin + col*colW
-			y := geo.dispY + row*dispRowH
+			y := geo.dispY + i*dispRowH
 			hits = append(hits, hit{
 				kind:    hitDisplay,
 				display: i,
-				r:       image.Rect(x, y, x+colW-12, y+dispRowH-2),
+				r:       image.Rect(margin, y, WinW-margin, y+dispRowH-2),
 			})
 		}
 	}

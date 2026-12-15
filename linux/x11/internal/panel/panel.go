@@ -179,10 +179,19 @@ func (p *Panel) Open() {
 		x11.EventMaskButtonPress|x11.EventMaskButtonRelease|
 		x11.EventMaskButtonMotion|x11.EventMaskPointerMotion|
 		x11.EventMaskStructureNotify)
-	// Centre on the screen.
+	// Centre on the screen. The height follows the content: one display
+	// row per monitor.
+	if p.hooks.Monitors != nil {
+		p.mons = p.hooks.Monitors()
+	}
+	p.hits, p.geo = buildLayout(p.mons)
+	h := p.geo.height
 	x := int16((int(scr.Width) - WinW) / 2)
-	y := int16((int(scr.Height) - WinH) / 2)
-	if err := p.c.CreateWindow(win, scr.Root, 0, x, y, WinW, WinH, 0,
+	y := int16((int(scr.Height) - h) / 2)
+	if y < 0 {
+		y = 0
+	}
+	if err := p.c.CreateWindow(win, scr.Root, 0, x, y, WinW, uint16(h), 0,
 		x11.ClassInputOutput, 0, v); err != nil {
 		log.Printf("设置窗口：创建失败：%v", err)
 		return
@@ -214,9 +223,9 @@ func (p *Panel) Open() {
 		}
 		le32(0, 0x30) // PMinSize | PMaxSize
 		le32(5, WinW)
-		le32(6, WinH)
+		le32(6, uint32(h))
 		le32(7, WinW)
-		le32(8, WinH)
+		le32(8, uint32(h))
 		p.c.ChangeProperty(win, wmHints, wmSizeHints, 32, hints)
 	}
 	if p.wmProtocols != 0 && p.wmDelete != 0 {
@@ -245,11 +254,7 @@ func (p *Panel) Open() {
 	}
 
 	p.win, p.gc = win, gc
-	p.img = image.NewRGBA(image.Rect(0, 0, WinW, WinH))
-	if p.hooks.Monitors != nil {
-		p.mons = p.hooks.Monitors()
-	}
-	p.hits, p.geo = buildLayout(p.mons)
+	p.img = image.NewRGBA(image.Rect(0, 0, WinW, h))
 	p.open = true
 
 	if err := p.c.MapWindow(win); err != nil {
@@ -491,7 +496,11 @@ func (p *Panel) Refresh() {
 		mons := p.hooks.Monitors()
 		if !sameMonitors(mons, p.mons) {
 			p.mons = mons
-			p.hits, p.geo = buildLayout(mons)
+			hits, geo := buildLayout(mons)
+			if geo.height != p.geo.height {
+				p.resizeWindow(geo.height)
+			}
+			p.hits, p.geo = hits, geo
 		}
 	}
 	p.cv.st = p.hooks.State()
@@ -513,6 +522,38 @@ func sameMonitors(a, b []tray.Monitor) bool {
 	return true
 }
 
+// resizeWindow adapts the open window to a new content height — a display
+// was plugged in or removed. The image buffer and the fixed-size hints
+// follow; the next Redraw repaints everything.
+func (p *Panel) resizeWindow(h int) {
+	if err := p.c.ConfigureWindow(p.win, x11.CWHeight, []uint32{uint32(h)}); err != nil {
+		return
+	}
+	p.img = image.NewRGBA(image.Rect(0, 0, WinW, h))
+	// Same property pair the creation writes: WM_NORMAL_HINTS carrying
+	// WM_SIZE_HINTS-typed data.
+	wmHints, _ := p.c.InternAtom("WM_NORMAL_HINTS")
+	wmSizeHints, _ := p.c.InternAtom("WM_SIZE_HINTS")
+	if wmHints != 0 {
+		if wmSizeHints == 0 {
+			wmSizeHints = wmHints
+		}
+		hints := make([]byte, 18*4)
+		le32 := func(i int, val uint32) {
+			hints[i*4] = byte(val)
+			hints[i*4+1] = byte(val >> 8)
+			hints[i*4+2] = byte(val >> 16)
+			hints[i*4+3] = byte(val >> 24)
+		}
+		le32(0, 0x30) // PMinSize | PMaxSize
+		le32(5, WinW)
+		le32(6, uint32(h))
+		le32(7, WinW)
+		le32(8, uint32(h))
+		p.c.ChangeProperty(p.win, wmHints, wmSizeHints, 32, hints)
+	}
+}
+
 // Redraw renders the current frame and pushes it to the window.
 func (p *Panel) Redraw() {
 	if !p.open {
@@ -532,13 +573,14 @@ func (p *Panel) Redraw() {
 // push converts the RGBA frame into the server's pixel format and puts it
 // on the window. The conversion buffer is reused; redraws allocate nothing.
 func (p *Panel) push() {
-	need := p.stride * WinH
+	h := p.img.Bounds().Dy()
+	need := p.stride * h
 	if len(p.pix) != need {
 		p.pix = make([]byte, need)
 	}
 	src := p.img.Pix
 	or, og, ob := p.lay.or, p.lay.og, p.lay.ob
-	for i := 0; i < WinW*WinH; i++ {
+	for i := 0; i < WinW*h; i++ {
 		d := p.pix[i*4:]
 		s := src[i*4:]
 		d[or] = s[0]
@@ -546,7 +588,7 @@ func (p *Panel) push() {
 		d[ob] = s[2]
 	}
 	p.c.PutImage(p.win, p.gc, 0, 0, &x11.Image{
-		Width: WinW, Height: WinH, Depth: p.depth, Data: p.pix, Stride: p.stride,
+		Width: WinW, Height: h, Depth: p.depth, Data: p.pix, Stride: p.stride,
 	})
 }
 
