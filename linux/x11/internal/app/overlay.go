@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"log"
 	"math/bits"
+	"time"
 
 	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/config"
 	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/display"
@@ -375,6 +376,10 @@ func (o *overlay) push() error {
 	if o.hidden {
 		return nil
 	}
+	var ft0 time.Time
+	if phaseProfOn {
+		ft0 = time.Now()
+	}
 	rects := o.sr.frame(o.sc, o.a.maxRects)
 
 	if o.argb && !o.shapeSet {
@@ -396,10 +401,21 @@ func (o *overlay) push() error {
 	}
 
 	for _, rc := range rects {
+		w, h := rc.X1-rc.X0, rc.Y1-rc.Y0
+		if zone, off, ok := o.a.tr.reserve(w, h, rc.X0, rc.Y0); ok {
+			o.sr.drawRectInto(o.sc, rc, zone)
+			if err := o.a.tr.putReserved(o.win, o.copyGC, rc.X0, rc.Y0, o.depth, off, w, h); err != nil {
+				return err
+			}
+			continue
+		}
 		pix, w, h := o.sr.drawRect(o.sc, rc)
 		if err := o.a.tr.put(o.win, o.copyGC, rc.X0, rc.Y0, o.depth, pix, w, h); err != nil {
 			return err
 		}
+	}
+	if phaseProfOn {
+		phases.frameT += time.Since(ft0)
 	}
 
 	if !o.argb && !rectsEqual(content, o.content) {
@@ -613,6 +629,10 @@ func (o *overlay) raise() {
 func (o *overlay) step(dt float64) {
 	if o.hidden {
 		return
+	}
+	if phaseProfOn {
+		pt := time.Now()
+		defer func() { phases.stepT += profSince(pt) }()
 	}
 	o.sc.Step(dt)
 	if o.snap != nil && !o.snapBroken {

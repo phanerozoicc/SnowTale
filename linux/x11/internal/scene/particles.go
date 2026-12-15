@@ -277,21 +277,64 @@ func (p *Particles) Step(dt float64) {
 	p.Fireworks = fireworks
 }
 
-// DrawClumps renders the clumps: soft warm dots.
+// DrawClumps renders the clumps: soft warm dots. The radial gradient is
+// one cached sprite per size, tinted down by the clump's alpha at blit
+// time — re-evaluating a gradient per clump per repaint was the most
+// expensive rasterization of the whole scene.
 func (p *Particles) DrawClumps(cr *vec.Ctx) {
 	for i := range p.Clumps {
 		c := &p.Clumps[i]
 		r := c.Size * 1.1
-		g := vec.GradRadial(c.X, c.Y, 0, c.X, c.Y, r, []vec.Stop{
-			{Off: 0, Color: vec.Color{R: clumpColor.R, G: clumpColor.G, B: clumpColor.B, A: c.Alpha}},
-			{Off: 1, Color: vec.Color{R: clumpColor.R, G: clumpColor.G, B: clumpColor.B, A: 0}},
-		})
+		rq := math.Max(1, math.Round(r*2)/2) // half-unit sizes: the fractional part scales in the blit
+		k := r / rq
 		cr.Save()
-		cr.SetSource(g)
-		paint.Circle(cr, c.X, c.Y, r)
-		cr.Fill()
+		cr.Translate(c.X, c.Y)
+		cr.Scale(k, k)
+		blitAt(cr, clumpSprite(rq), -0, -0, c.Alpha)
 		cr.Restore()
 	}
+}
+
+const (
+	skClump = 600 + iota
+	skBurstDot
+	skGlow
+)
+
+// clumpSprite: the soft warm dot of radius rq at alpha 1; DrawClumps
+// scales the alpha per clump.
+func clumpSprite(rq float64) *sprite {
+	key := spriteKey{skClump, int32(rq * 2), 0, 0}
+	return sprites.get(key, -rq, -rq, rq, rq, 1, func(cr *vec.Ctx) {
+		g := vec.GradRadial(0, 0, 0, 0, 0, rq, []vec.Stop{
+			{Off: 0, Color: vec.Color{R: clumpColor.R, G: clumpColor.G, B: clumpColor.B, A: 1}},
+			{Off: 1, Color: vec.Color{R: clumpColor.R, G: clumpColor.G, B: clumpColor.B, A: 0}},
+		})
+		cr.SetSource(g)
+		paint.Circle(cr, 0, 0, rq)
+		cr.Fill()
+	})
+}
+
+// burstDotSprite: the plain dot of one burst color at the reference size;
+// the blit scales it to the spark's size and fades it.
+func burstDotSprite(col vec.Color) *sprite {
+	key := spriteKey{skBurstDot, spriteColorKey(col), 0, 0}
+	const r = 8.0
+	return sprites.get(key, -r, -r, r, r, 1, func(cr *vec.Ctx) {
+		paint.Circle(cr, 0, 0, r)
+		paint.Fill(cr, col, 1)
+	})
+}
+
+// glowSprite: the radial glow of one color at radius 8, scaled and faded
+// at blit time.
+func glowSprite(col vec.Color) *sprite {
+	key := spriteKey{skGlow, spriteColorKey(col), 0, 0}
+	const r = 8.0
+	return sprites.get(key, -r, -r, r, r, 1, func(cr *vec.Ctx) {
+		paint.Glow(cr, 0, 0, r, col, 1)
+	})
 }
 
 // DrawBursts renders bursts and fireworks: ease-out motion, fading out.
@@ -307,8 +350,11 @@ func (p *Particles) DrawBursts(cr *vec.Ctx) {
 		if b.Glyph != 0 {
 			paint.Text(cr, string(b.Glyph), x, y, b.Size, b.Color, alpha)
 		} else {
-			paint.Circle(cr, x, y, b.Size)
-			paint.Fill(cr, b.Color, alpha)
+			cr.Save()
+			cr.Translate(x, y)
+			cr.Scale(b.Size/8, b.Size/8)
+			blit(cr, burstDotSprite(b.Color), alpha)
+			cr.Restore()
 		}
 	}
 	for i := range p.Fireworks {
@@ -318,7 +364,11 @@ func (p *Particles) DrawBursts(cr *vec.Ctx) {
 		alpha := 1 - k
 		x := f.X0 + f.Dx*ease
 		y := f.Y0 + f.Dy*ease
-		paint.Glow(cr, x, y, f.Size*2, f.Color, alpha)
+		cr.Save()
+		cr.Translate(x, y)
+		cr.Scale(f.Size*2/8, f.Size*2/8)
+		blit(cr, glowSprite(f.Color), alpha)
+		cr.Restore()
 	}
 }
 

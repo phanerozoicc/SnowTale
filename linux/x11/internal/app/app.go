@@ -1419,6 +1419,7 @@ func (a *App) report(s *stats) {
 			shm, sock)
 	}
 	log.Printf(line, args...)
+	profReport(s.frames)
 	s.startPeriod(now, cpu)
 }
 

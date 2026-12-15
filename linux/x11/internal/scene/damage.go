@@ -433,18 +433,28 @@ func (s *Scene) collectDamage() {
 		d.trees.hideAll(d)
 	}
 
-	// Bursts and fireworks draw over fullscreen too.
-	type burstKey struct {
-		fw bool
-		i  int
-	}
+	// Bursts and fireworks draw over fullscreen too. The box follows the
+	// spark along its ease-out path instead of spanning the whole flight:
+	// erase works off the union with the previous box, so the constant
+	// 160×130 rectangle was dozens of times the pixels the spark can
+	// actually touch.
 	for i := range s.Particles.Bursts {
 		b := &s.Particles.Bursts[i]
-		d.bursts.track(d, b, rectF{b.X0 - 80, b.Y0 - 30, b.X0 + 80, b.Y0 + 100}, true, 1)
+		k := math.Min(1, (t-b.Born)/b.Dur)
+		ease := 1 - (1-k)*(1-k)
+		x := b.X0 + b.Dx*ease
+		y := b.Y0 + b.Dy*ease
+		r := b.Size + 6 // the glyph or the dot plus AA
+		d.bursts.track(d, b, rectF{x - r, y - r, x + r, y + r}, true, 1)
 	}
 	for i := range s.Particles.Fireworks {
-		b := &s.Particles.Fireworks[i]
-		d.bursts.track(d, b, rectF{b.X0 - 80, b.Y0 - 80, b.X0 + 80, b.Y0 + 80}, true, 1)
+		f := &s.Particles.Fireworks[i]
+		k := math.Min(1, (t-f.Born)/f.Dur)
+		ease := 1 - (1-k)*(1-k)
+		x := f.X0 + f.Dx*ease
+		y := f.Y0 + f.Dy*ease
+		r := f.Size*2 + 6 // the glow reaches about twice the size
+		d.bursts.track(d, f, rectF{x - r, y - r, x + r, y + r}, true, 1)
 	}
 	d.bursts.sweep(d)
 

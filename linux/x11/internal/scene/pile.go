@@ -60,11 +60,10 @@ type Pile struct {
 	// The bitmap cache: the pile's art rasterized once, updated strip by
 	// strip as columns change, then blitted per repaint instead of
 	// rebuilding and re-rasterizing the heightmap polygons every time.
-	// bc0/bc1 is the half-open range of columns the bitmap is stale in.
+	// bdirty is the column bitset the bitmap is stale in.
 	bmp    *vec.Image
 	bmpCtx *vec.Ctx
-	bc0    int
-	bc1    int
+	bdirty []uint64
 	bw     int // bitmap generation: N, MaxH it was rendered for
 	bmaxH  float64
 }
@@ -74,6 +73,7 @@ type Pile struct {
 func NewPile(minX, topY, width, maxH float64, allowMoundGrowth bool) *Pile {
 	n := int(math.Max(1, math.Ceil(width/ColW)))
 	p := &Pile{
+		bdirty: make([]uint64, (n+63)/64),
 		MinX:             minX,
 		TopY:             topY,
 		Width:            width,
@@ -102,16 +102,12 @@ func qHeight(h float32) int16 {
 
 // note records the current state of column c; a change since the last
 // repainted state extends the dirty range. The bitmap cache follows the
-// same invalidation — it is keyed on exactly what the eye can see.
+// same invalidation — it is keyed on exactly what the eye can see:
+// sub-pixel drifts the damage tracker does not report never reach the
+// screen either, so they must not invalidate the bitmap.
 func (p *Pile) note(c int) {
 	if c < 0 || c >= p.N || len(p.qh) != p.N {
 		return
-	}
-	if p.bc0 < 0 || c < p.bc0 {
-		p.bc0 = c
-	}
-	if c+1 > p.bc1 {
-		p.bc1 = c + 1
 	}
 	q := qHeight(p.H[c])
 	if p.H[c] > p.hwater[c] {
@@ -120,6 +116,7 @@ func (p *Pile) note(c int) {
 	if q == p.qh[c] {
 		return
 	}
+	p.bdirty[c/64] |= 1 << uint(c%64)
 	p.qh[c] = q
 	p.touched = true
 	if p.dc0 < 0 {
@@ -459,11 +456,15 @@ func (p *Pile) Draw(cr *vec.Ctx) {
 const pileBmpScale = 1.0
 
 // updateBitmap re-renders the stale column strips of the pile bitmap.
-// Everything mutating the pile's art lands in note(), so the dirty range
-// is precise; a resize or a depth change re-renders the whole strip.
+// Everything mutating the pile's art lands in note(), so the dirty set is
+// precise; a resize or a depth change re-renders the whole strip. Dirty
+// columns render in clusters: snowfall dirties scattered columns across
+// the strip, and one union span would cost the whole width for a handful
+// of changed pixels — clusters merge only when the gap between them is
+// cheaper to re-render than another strip pass.
 func (p *Pile) updateBitmap() {
 	full := p.bmp == nil || p.bw != p.N || p.bmaxH != p.MaxH
-	if !full && p.bc0 < 0 {
+	if !full && p.bdirtyZero() {
 		return
 	}
 	// Bitmap height: the deepest the snow can stand plus the shade offset
@@ -489,13 +490,60 @@ func (p *Pile) updateBitmap() {
 		}
 		p.bw = p.N
 		p.bmaxH = p.MaxH
-		p.bc0, p.bc1 = 0, p.N
-	}
-	c0, c1 := p.bc0, p.bc1
-	p.bc0, p.bc1 = -1, 0
-	if c1 <= c0 {
+		p.renderStrip(0, p.N, wpx, hpx)
+		for i := range p.bdirty {
+			p.bdirty[i] = 0
+		}
 		return
 	}
+	// Re-render the dirty columns cluster by cluster. Gaps of a few
+	// columns join their neighbours: a strip pass costs setup either way,
+	// and the seam columns in between come out identical.
+	c := 0
+	for c < p.N {
+		if !p.bitDirty(c) {
+			c++
+			continue
+		}
+		c0 := c
+		last := c
+		c++
+		for c < p.N {
+			if p.bitDirty(c) {
+				last = c
+				c++
+				continue
+			}
+			// Join across gaps narrower than what a separate pass costs.
+			gap := 0
+			for gap < 8 && c+gap < p.N && !p.bitDirty(c+gap) {
+				gap++
+			}
+			if gap >= 8 || c+gap >= p.N {
+				break
+			}
+			c += gap
+		}
+		p.renderStrip(c0, last+1, wpx, hpx)
+		for cc := c0; cc < last+1; cc++ {
+			p.bdirty[cc/64] &^= 1 << uint(cc%64)
+		}
+	}
+}
+
+func (p *Pile) bitDirty(c int) bool { return p.bdirty[c/64]&(1<<uint(c%64)) != 0 }
+
+func (p *Pile) bdirtyZero() bool {
+	for _, w := range p.bdirty {
+		if w != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// renderStrip re-renders the art of columns [c0,c1) into the bitmap.
+func (p *Pile) renderStrip(c0, c1, wpx, hpx int) {
 	// The strip in user x (pile-local), expanded for the stroke caps and
 	// the AA fringe.
 	ux0 := float64(c0)*ColW - 3

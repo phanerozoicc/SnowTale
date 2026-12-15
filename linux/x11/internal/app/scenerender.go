@@ -20,6 +20,9 @@ package app
 // through a scale+translate transform into the y-down framebuffer.
 
 import (
+	"encoding/binary"
+	"time"
+
 	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/scene"
 	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/vec"
 )
@@ -82,6 +85,14 @@ func (r *sceneRender) forgetFlakes() { r.pn = 0 }
 // copyConvert copies the rectangle rc of fb into scratch in the window's
 // pixel layout. fb is premultiplied RGBA.
 func (r *sceneRender) copyConvert(scratch []byte, rc Rect) {
+	var pt time.Time
+	if phaseProfOn {
+		pt = time.Now()
+		defer func() {
+			phases.convertT += profSince(pt)
+			phases.convertPx += int64((rc.X1 - rc.X0) * (rc.Y1 - rc.Y0))
+		}()
+	}
 	w, h := rc.X1-rc.X0, rc.Y1-rc.Y0
 	l := &r.lay
 	fb := r.fb
@@ -95,17 +106,26 @@ func (r *sceneRender) copyConvert(scratch []byte, rc Rect) {
 		return
 	}
 	if l.OB == 0 && l.OG == 1 && l.OR == 2 && l.OA == 3 {
-		// BGRA output: swap the red/blue bytes of a word copy.
+		// BGRA output: swap the red/blue bytes of a word copy, two pixels
+		// per 64-bit lane. The masks are lane-local: byte 2 of each pixel
+		// moves to byte 0 and back, green and alpha stay put.
 		row := w * 4
 		for y := 0; y < h; y++ {
 			srcOff := (rc.Y0+y)*fb.Stride + rc.X0*4
 			s := fb.Pix[srcOff : srcOff+row]
 			d := scratch[y*row : y*row+row]
-			for x := 0; x < row; x += 4 {
-				d[x] = s[x+2]
-				d[x+1] = s[x+1]
-				d[x+2] = s[x]
-				d[x+3] = s[x+3]
+			x := 0
+			for ; x+8 <= row; x += 8 {
+				v := binary.LittleEndian.Uint64(s[x:])
+				v = v&0xFF00FF00FF00FF00 |
+					(v>>16)&0x000000FF000000FF |
+					(v<<16)&0x00FF000000FF0000
+				binary.LittleEndian.PutUint64(d[x:], v)
+			}
+			for ; x < row; x += 4 {
+				v := binary.LittleEndian.Uint32(s[x:])
+				v = v&0xFF00FF00 | (v>>16)&0xFF | (v<<16)&0xFF0000
+				binary.LittleEndian.PutUint32(d[x:], v)
 			}
 		}
 		return
@@ -130,6 +150,15 @@ func (r *sceneRender) copyConvert(scratch []byte, rc Rect) {
 // from transparent (ARGB) or the background copy (shape mode) and draws
 // the whole scene clipped to the rectangle.
 func (r *sceneRender) paintSceneRect(s *scene.Scene, rc Rect) {
+	var pt time.Time
+	if phaseProfOn {
+		pt = time.Now()
+		defer func() {
+			phases.repaintT += profSince(pt)
+			phases.repaintPx += int64((rc.X1 - rc.X0) * (rc.Y1 - rc.Y0))
+			phases.repaintRects++
+		}()
+	}
 	w, h := rc.X1-rc.X0, rc.Y1-rc.Y0
 	if w <= 0 || h <= 0 {
 		return
@@ -240,9 +269,25 @@ func (r *sceneRender) drawRect(s *scene.Scene, rc Rect) ([]byte, int, int) {
 		r.scratch = make([]byte, w*h*4)
 	}
 	buf := r.scratch[:w*h*4]
-	r.copyConvert(buf, rc)
-	r.drawer.drawFlakes(buf, w*4, rc)
+	r.drawRectInto(s, rc, buf)
 	return buf, w, h
+}
+
+// drawRectInto renders one rectangle of the frame into buf (len w·h·4,
+// tight stride) — the framebuffer content plus the flakes. Rendering
+// directly into the shared memory zone saves a full copy of every pushed
+// pixel per frame.
+func (r *sceneRender) drawRectInto(s *scene.Scene, rc Rect, buf []byte) {
+	w, h := rc.X1-rc.X0, rc.Y1-rc.Y0
+	r.copyConvert(buf, rc)
+	if phaseProfOn {
+		pt := time.Now()
+		r.drawer.drawFlakes(buf, w*4, rc)
+		phases.flakesT += profSince(pt)
+		phases.flakePx += int64(w * h)
+	} else {
+		r.drawer.drawFlakes(buf, w*4, rc)
+	}
 }
 
 // contentRects computes what is visible right now (shape mode): the scene

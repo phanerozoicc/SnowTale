@@ -255,6 +255,33 @@ func (t *transport) note() int {
 	return d
 }
 
+// reserve allocates w×h·4 bytes in the current zone for the rectangle at
+// (dstX, dstY): rendering writes straight into the shared memory instead
+// of a scratch copy. It returns the slice, the segment offset for the
+// upload and true, or false when the rectangle cannot ride the shared
+// memory this frame — the caller falls back to scratch + put.
+func (t *transport) reserve(w, h, dstX, dstY int) ([]byte, uint32, bool) {
+	if !t.shm || t.late {
+		return nil, 0, false
+	}
+	need := w * h * 4
+	if t.used+need > t.size || w > 65535 || h > 65535 ||
+		dstX < -32768 || dstX > 32767 || dstY < -32768 || dstY > 32767 {
+		return nil, 0, false
+	}
+	off := t.zone*t.size + t.used
+	t.used += (need + 3) &^ 3
+	t.shmRects++
+	return t.mem.Data[off : off+need : off+need], uint32(off), true
+}
+
+// putReserved uploads the rectangle a successful reserve rendered into
+// the zone.
+func (t *transport) putReserved(drawable, gc uint32, dstX, dstY int, depth byte, off uint32, w, h int) error {
+	return t.c.ShmPutImage(drawable, gc, t.seg, off, uint16(w), uint16(h),
+		0, 0, uint16(w), uint16(h), uint16(int16(dstX)), uint16(int16(dstY)), depth, false)
+}
+
 // put uploads a w×h image (4 bytes per pixel, no padding) to (dstX, dstY).
 // depth must be the depth of the drawable: 24 for the shape-mode window,
 // 32 for the ARGB window (the server rejects a mismatch with BadMatch).

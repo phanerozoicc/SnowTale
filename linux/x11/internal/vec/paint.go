@@ -361,6 +361,13 @@ func (c *Ctx) compositeSolid(mask []uint8, sw, sh, x0, y0 int, s solid) {
 	sg := uint32(s.g*255 + 0.5)
 	sb := uint32(s.b*255 + 0.5)
 	sa := uint32(s.a*255 + 0.5)
+	// Full-coverage constants: the interior of a flat fill is most of its
+	// pixels, and there the per-pixel scale factors never change.
+	fullR := sr * 9 * 255
+	fullG := sg * 9 * 255
+	fullB := sb * 9 * 255
+	fullA := sa * 9 * 255
+	fullIA := uint32(2295) - sa*9
 	for py := 0; py < h; py++ {
 		iy := y0 + py
 		if iy < 0 || iy >= img.H {
@@ -387,6 +394,24 @@ func (c *Ctx) compositeSolid(mask []uint8, sw, sh, x0, y0 int, s solid) {
 			if cov == 0 {
 				continue
 			}
+			off := ix * 4
+			if cov == 9 && clipM == nil {
+				if op != Add && sa == 255 {
+					// Opaque at full coverage: the destination is replaced.
+					row[off] = uint8(sr)
+					row[off+1] = uint8(sg)
+					row[off+2] = uint8(sb)
+					row[off+3] = 255
+					continue
+				}
+				if op != Add {
+					row[off] = uint8((fullR + uint32(row[off])*fullIA + 1147) / 2295)
+					row[off+1] = uint8((fullG + uint32(row[off+1])*fullIA + 1147) / 2295)
+					row[off+2] = uint8((fullB + uint32(row[off+2])*fullIA + 1147) / 2295)
+					row[off+3] = uint8((fullA + uint32(row[off+3])*fullIA + 1147) / 2295)
+					continue
+				}
+			}
 			// Coverage in ninths. Scale the source by it.
 			kr := sr * cov
 			kg := sg * cov
@@ -405,7 +430,6 @@ func (c *Ctx) compositeSolid(mask []uint8, sw, sh, x0, y0 int, s solid) {
 				ka = ka * cv / 255
 				ia = 2295 - ka
 			}
-			off := ix * 4
 			if op == Add {
 				add := func(d, s uint32) uint8 {
 					v := uint32(d) + s/9
@@ -514,6 +538,9 @@ func (c *Ctx) paintSubs(subs []subpath, bounds Rect, ssScale bool) {
 	w, h := r.X1-r.X0, r.Y1-r.Y0
 	sw, sh := w*ss, h*ss
 	mask := c.maskFor(sw, sh)
+	if profOn {
+		profRast(sw * sh)
+	}
 	c.rasterize(mask, sw, sh, r.X0, r.Y0, subs, ssScale)
 	c.compositeMask(mask, sw, sh, r.X0, r.Y0, c.src)
 }
@@ -799,6 +826,9 @@ func (c *Ctx) DrawImage(src *Image, alpha float64) {
 	if r.Empty() {
 		return
 	}
+	if profOn {
+		profBlit((r.X1 - r.X0) * (r.Y1 - r.Y0))
+	}
 	inv := m.Invert()
 	// Sample at pixel centers; the inverse maps device → image pixels.
 	// x' = A x + C y + E; walking a scanline advances x' by A per pixel.
@@ -828,6 +858,9 @@ func (c *Ctx) DrawImage(src *Image, alpha float64) {
 			sy0 += dy
 			e0 += dx
 			f0 += dy
+			if profOn {
+				profBlitPath((r.X1-r.X0)*(r.Y1-r.Y0), 'c')
+			}
 			c.blitCopy(src, r, sx0, sy0, int(a), int(d), k, op)
 			return
 		}
@@ -866,8 +899,14 @@ func (c *Ctx) DrawImage(src *Image, alpha float64) {
 			t.w1 = uint32(fx*256 + 0.5)
 			t.w0 = 256 - t.w1
 		}
+		if profOn {
+			profBlitPath((r.X1-r.X0)*(r.Y1-r.Y0), 'a')
+		}
 		c.blitAxis(src, r, f0, b, d, k, op, taps)
 		return
+	}
+	if profOn {
+		profBlitPath((r.X1-r.X0)*(r.Y1-r.Y0), 'f')
 	}
 	for py := r.Y0; py < r.Y1; py++ {
 		row := dst.Pix[py*dst.Stride:]
@@ -1001,28 +1040,55 @@ func (c *Ctx) blitCopy(src *Image, r Rect, sx, sy float64, sxstep, systep int, k
 				hi--
 			}
 		}
-		sxp := isx + (lo-r.X0)*sxstep
-		if ka == 256 {
-			for ix := lo; ix < hi; ix++ {
+	sxp := isx + (lo-r.X0)*sxstep
+	if ka == 256 {
+		if op != Add && sxstep == 1 {
+			// Step one: runs of fully opaque pixels are a plain memory
+			// copy — the interiors of the snow piles and the buddy bodies
+			// are most of what this blit moves.
+			for ix := lo; ix < hi; {
 				so := sxp * 4
 				sa := uint32(srow[so+3])
-				sxp += sxstep
-				if sa == 0 {
+				if sa == 255 {
+					span := 1
+					for ix+span < hi && srow[(sxp+span)*4+3] == 255 {
+						span++
+					}
+					do := ix * 4
+					copy(drow[do:do+span*4], srow[so:so+span*4])
+					ix += span
+					sxp += span
 					continue
 				}
-				do := ix * 4
-				if op != Add && sa == 255 {
-					// Opaque source-over is a plain copy.
-					drow[do] = srow[so]
-					drow[do+1] = srow[so+1]
-					drow[do+2] = srow[so+2]
-					drow[do+3] = 255
-					continue
+				if sa != 0 {
+					do := ix * 4
+					putpx(drow, do, uint32(srow[so]), uint32(srow[so+1]), uint32(srow[so+2]), sa, op)
 				}
-				putpx(drow, do, uint32(srow[so]), uint32(srow[so+1]), uint32(srow[so+2]), sa, op)
+				ix++
+				sxp++
 			}
 			continue
 		}
+		for ix := lo; ix < hi; ix++ {
+			so := sxp * 4
+			sa := uint32(srow[so+3])
+			sxp += sxstep
+			if sa == 0 {
+				continue
+			}
+			do := ix * 4
+			if op != Add && sa == 255 {
+				// Opaque source-over is a plain copy.
+				drow[do] = srow[so]
+				drow[do+1] = srow[so+1]
+				drow[do+2] = srow[so+2]
+				drow[do+3] = 255
+				continue
+			}
+			putpx(drow, do, uint32(srow[so]), uint32(srow[so+1]), uint32(srow[so+2]), sa, op)
+		}
+		continue
+	}
 		// Alpha-modulated copy (the twinkle fades): scale the premultiplied
 		// channels by ka/256 before blending.
 		for ix := lo; ix < hi; ix++ {
