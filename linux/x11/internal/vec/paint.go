@@ -1040,55 +1040,55 @@ func (c *Ctx) blitCopy(src *Image, r Rect, sx, sy float64, sxstep, systep int, k
 				hi--
 			}
 		}
-	sxp := isx + (lo-r.X0)*sxstep
-	if ka == 256 {
-		if op != Add && sxstep == 1 {
-			// Step one: runs of fully opaque pixels are a plain memory
-			// copy — the interiors of the snow piles and the buddy bodies
-			// are most of what this blit moves.
-			for ix := lo; ix < hi; {
+		sxp := isx + (lo-r.X0)*sxstep
+		if ka == 256 {
+			if op != Add && sxstep == 1 {
+				// Step one: runs of fully opaque pixels are a plain memory
+				// copy — the interiors of the snow piles and the buddy bodies
+				// are most of what this blit moves.
+				for ix := lo; ix < hi; {
+					so := sxp * 4
+					sa := uint32(srow[so+3])
+					if sa == 255 {
+						span := 1
+						for ix+span < hi && srow[(sxp+span)*4+3] == 255 {
+							span++
+						}
+						do := ix * 4
+						copy(drow[do:do+span*4], srow[so:so+span*4])
+						ix += span
+						sxp += span
+						continue
+					}
+					if sa != 0 {
+						do := ix * 4
+						putpx(drow, do, uint32(srow[so]), uint32(srow[so+1]), uint32(srow[so+2]), sa, op)
+					}
+					ix++
+					sxp++
+				}
+				continue
+			}
+			for ix := lo; ix < hi; ix++ {
 				so := sxp * 4
 				sa := uint32(srow[so+3])
-				if sa == 255 {
-					span := 1
-					for ix+span < hi && srow[(sxp+span)*4+3] == 255 {
-						span++
-					}
-					do := ix * 4
-					copy(drow[do:do+span*4], srow[so:so+span*4])
-					ix += span
-					sxp += span
+				sxp += sxstep
+				if sa == 0 {
 					continue
 				}
-				if sa != 0 {
-					do := ix * 4
-					putpx(drow, do, uint32(srow[so]), uint32(srow[so+1]), uint32(srow[so+2]), sa, op)
+				do := ix * 4
+				if op != Add && sa == 255 {
+					// Opaque source-over is a plain copy.
+					drow[do] = srow[so]
+					drow[do+1] = srow[so+1]
+					drow[do+2] = srow[so+2]
+					drow[do+3] = 255
+					continue
 				}
-				ix++
-				sxp++
+				putpx(drow, do, uint32(srow[so]), uint32(srow[so+1]), uint32(srow[so+2]), sa, op)
 			}
 			continue
 		}
-		for ix := lo; ix < hi; ix++ {
-			so := sxp * 4
-			sa := uint32(srow[so+3])
-			sxp += sxstep
-			if sa == 0 {
-				continue
-			}
-			do := ix * 4
-			if op != Add && sa == 255 {
-				// Opaque source-over is a plain copy.
-				drow[do] = srow[so]
-				drow[do+1] = srow[so+1]
-				drow[do+2] = srow[so+2]
-				drow[do+3] = 255
-				continue
-			}
-			putpx(drow, do, uint32(srow[so]), uint32(srow[so+1]), uint32(srow[so+2]), sa, op)
-		}
-		continue
-	}
 		// Alpha-modulated copy (the twinkle fades): scale the premultiplied
 		// channels by ka/256 before blending.
 		for ix := lo; ix < hi; ix++ {

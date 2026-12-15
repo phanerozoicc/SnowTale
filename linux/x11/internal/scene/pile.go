@@ -73,7 +73,7 @@ type Pile struct {
 func NewPile(minX, topY, width, maxH float64, allowMoundGrowth bool) *Pile {
 	n := int(math.Max(1, math.Ceil(width/ColW)))
 	p := &Pile{
-		bdirty: make([]uint64, (n+63)/64),
+		bdirty:           make([]uint64, (n+63)/64),
 		MinX:             minX,
 		TopY:             topY,
 		Width:            width,
