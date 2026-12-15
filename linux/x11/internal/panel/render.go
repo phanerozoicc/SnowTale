@@ -18,6 +18,8 @@ type canvas struct {
 	img  *image.RGBA
 	st   tray.State
 	hits []hit
+	geo  layoutGeo
+	mons []tray.Monitor
 	// During a slider drag the thumb and the value text follow the pointer
 	// before the change is applied; dragging is false otherwise.
 	dragging bool
@@ -105,7 +107,7 @@ func render(cv *canvas) {
 	// --- sliders ---
 	for i := range sliderDefs {
 		sd := &sliderDefs[i]
-		y := geo.sliderY[i]
+		y := cv.geo.sliderY[i]
 		val := sd.get(cv.st)
 		if cv.dragging && cv.dragIdx == i {
 			val = cv.dragVal
@@ -142,20 +144,31 @@ func render(cv *canvas) {
 	}
 
 	// --- separators ---
-	fillRect(img, image.Rect(margin, geo.sep1Y, WinW-margin, geo.sep1Y+1), colSep)
-	fillRect(img, image.Rect(margin, geo.sep2Y, WinW-margin, geo.sep2Y+1), colSep)
+	fillRect(img, image.Rect(margin, cv.geo.sep1Y, WinW-margin, cv.geo.sep1Y+1), colSep)
+	fillRect(img, image.Rect(margin, cv.geo.sep2Y, WinW-margin, cv.geo.sep2Y+1), colSep)
 
-	// --- toggles ---
+	// --- toggles and display chips: the same switch, two sections ---
 	for _, h := range cv.hits {
-		if h.kind != hitToggle {
+		if h.kind != hitToggle && h.kind != hitDisplay {
 			continue
 		}
-		td := &toggleRows[h.toggle]
 		on := false
-		if td.live != nil {
-			on = td.live()
-		} else if td.get != nil {
-			on = td.get(cv.st)
+		label := ""
+		if h.kind == hitToggle {
+			td := &toggleRows[h.toggle]
+			if td.live != nil {
+				on = td.live()
+			} else if td.get != nil {
+				on = td.get(cv.st)
+			}
+			label = td.label
+		} else {
+			if h.display >= len(cv.mons) {
+				continue
+			}
+			m := cv.mons[h.display]
+			on = m.Selected
+			label = monitorLabel(m)
 		}
 		// Switch: a pill with the knob on the on side.
 		pill := image.Rect(h.r.Min.X, h.r.Min.Y+4, h.r.Min.X+34, h.r.Min.Y+4+18)
@@ -169,13 +182,16 @@ func render(cv *canvas) {
 			knobX = pill.Max.X - 15
 		}
 		fillRoundRect(img, image.Rect(knobX, pill.Min.Y+3, knobX+12, pill.Min.Y+15), 6, colThumb)
-		drawText(img, t, pill.Max.X+10, h.r.Min.Y+19, colText, td.label)
+		drawText(img, t, pill.Max.X+10, h.r.Min.Y+19, colText, label)
+	}
+	if cv.geo.dispRows > 0 {
+		fillRect(img, image.Rect(margin, cv.geo.sep3Y, WinW-margin, cv.geo.sep3Y+1), colSep)
 	}
 
 	// --- radios ---
 	for ri := range radioDefs {
 		rd := &radioDefs[ri]
-		y := geo.radioY[ri]
+		y := cv.geo.radioY[ri]
 		drawText(img, t, margin, y+20, colText, rd.label)
 		cur := rd.cur(cv.st)
 		for _, h := range cv.hits {
@@ -210,5 +226,5 @@ func render(cv *canvas) {
 	// --- stats ---
 	line := statsLine(cv.st)
 	w := textWidth(small, line)
-	drawText(img, small, (WinW-w)/2, geo.statsY+12, colDim, line)
+	drawText(img, small, (WinW-w)/2, cv.geo.statsY+12, colDim, line)
 }

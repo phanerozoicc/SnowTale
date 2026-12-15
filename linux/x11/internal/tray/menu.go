@@ -9,13 +9,14 @@ import (
 
 // Menu item ids. They are stable so that ItemsPropertiesUpdated can name
 // exactly one of them, and so a host that caches layouts keeps working.
-// The menu itself is deliberately small — pause, displays, settings, the
-// day's counters and quit; every other setting lives in the settings
-// window (internal/panel), where multi-value choices are actually usable.
+// The menu itself is deliberately small — pause, settings, the day's
+// counters and quit; everything else lives in the settings window
+// (internal/panel), where multi-value choices are actually usable. (The
+// display selection in particular lived here once, but submenu expansion
+// is broken in the GNOME shell's appindicator menu, so it moved into the
+// settings window.)
 const (
 	idPause       = 1
-	idDisplays    = 20
-	idDisplaysSub = 21 // first of the per-monitor items, then 全部, then items per monitor
 	idSettings    = 30
 	idSepStats    = 50
 	idStatsHead   = 51
@@ -26,7 +27,8 @@ const (
 	idQuit        = 70
 )
 
-// Monitor is one connected display as the menu needs it.
+// Monitor is one connected display as the app reports it. The settings
+// window's display section reads this list through its hooks.
 type Monitor struct {
 	Name     string
 	Width    int
@@ -38,17 +40,14 @@ type Monitor struct {
 // State is everything the menu shows, taken from the running app. The app
 // refreshes it about once a second and after every tray action.
 type State struct {
-	Paused        bool
-	Intensity     int
-	FlakeSize     float64
-	Wind          float64
-	FPS           int
-	Displays      []string // the raw config selection; empty means "all"
-	Monitors      []Monitor
-	FlakesToday   int
-	SnowmenBuilt  int
-	PlowTrips     int
-	MonitorsKnown bool
+	Paused       bool
+	Intensity    int
+	FlakeSize    float64
+	Wind         float64
+	FPS          int
+	FlakesToday  int
+	SnowmenBuilt int
+	PlowTrips    int
 
 	SnowOnWindows  bool
 	AutoPlow       bool
@@ -144,13 +143,6 @@ func passive(id int32, label string) *node {
 	return n
 }
 
-func submenu(id int32, label string, children ...*node) *node {
-	n := standard(id, label)
-	n.props["children-display"] = v("submenu")
-	n.children = children
-	return n
-}
-
 func checkmark(id int32, label string, on bool, action func()) *node {
 	n := standard(id, label)
 	n.props["toggle-type"] = v("checkmark")
@@ -178,21 +170,6 @@ func (m *menu) rebuild(st State) {
 		pause.props["label"] = v(escLabel("⏸ 已暂停"))
 	}
 	rootChildren = append(rootChildren, pause)
-
-	if st.MonitorsKnown && len(st.Monitors) > 1 {
-		items := []*node{}
-		items = append(items, checkmark(idDisplaysSub, "全部", len(st.Displays) == 0, t.selectAllDisplays))
-		for i, mon := range st.Monitors {
-			mon := mon
-			label := mon.Name
-			if mon.Primary {
-				label += "（主显示器）"
-			}
-			items = append(items, checkmark(int32(idDisplaysSub+1+i), label, mon.Selected,
-				func() { t.toggleDisplay(mon.Name) }))
-		}
-		rootChildren = append(rootChildren, submenu(idDisplays, "显示器", items...))
-	}
 
 	settings := standard(idSettings, "设置…")
 	settings.action = t.openSettings

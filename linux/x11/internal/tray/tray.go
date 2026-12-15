@@ -319,14 +319,6 @@ func (t *Tray) openSettings() {
 	}
 }
 
-// editConfig applies one change to the config file and makes the app pick
-// it up: write first (the reload reads the file), then SIGHUP. Edits are
-// serialized because two clicks in quick succession would otherwise race
-// the read-modify-write.
-func (t *Tray) editConfig(change func(*config.Config)) {
-	EditConfig(t.configPath, change)
-}
-
 // configMu serializes every config edit of the process: the tray menu's
 // dbus handlers and the settings window's controls can both be mid-edit
 // at the same time.
@@ -334,8 +326,7 @@ var configMu sync.Mutex
 
 // EditConfig applies one change to the config file and makes the app pick
 // it up: write first (the reload reads the file), then SIGHUP. It is the
-// settings window's entry point as well as the menu's, so it lives at
-// package level.
+// settings window's entry point, so it lives at package level.
 func EditConfig(configPath string, change func(*config.Config)) {
 	configMu.Lock()
 	defer configMu.Unlock()
@@ -418,60 +409,6 @@ func ToggleAutostart() {
 		return
 	}
 	log.Printf("开机自启已开启：%s", p)
-}
-
-func (t *Tray) selectAllDisplays() {
-	t.editConfig(func(c *config.Config) { c.Displays = []string{} })
-}
-
-// toggleDisplay adds or removes one monitor from the selection. The raw
-// config value can mix names, indices and the word "all", but once the user
-// picks monitors by clicking, the explicit name list replaces it. Removing
-// the last selected monitor is refused: an empty list means "all", which
-// is the opposite of what the click asked for.
-func (t *Tray) toggleDisplay(name string) {
-	st := t.state()
-	if len(st.Monitors) == 0 {
-		return
-	}
-	selected := map[string]bool{}
-	if len(st.Displays) == 0 {
-		for _, m := range st.Monitors {
-			selected[m.Name] = true
-		}
-	} else {
-		for _, m := range st.Monitors {
-			selected[m.Name] = m.Selected
-		}
-		// Selection entries that match nothing (indices, unplugged
-		// monitors) stay as they are — dropping them would silently
-		// rewrite the user's file.
-	}
-	now := !selected[name]
-	if !now {
-		count := 0
-		for _, on := range selected {
-			if on {
-				count++
-			}
-		}
-		if count <= 1 {
-			log.Printf("托盘：至少保留一个显示器下雪")
-			return
-		}
-	}
-	selected[name] = now
-
-	list := []string{}
-	for _, m := range st.Monitors {
-		if selected[m.Name] {
-			list = append(list, m.Name)
-		}
-	}
-	if len(list) == len(st.Monitors) {
-		list = []string{} // everything selected is spelled "all"
-	}
-	t.editConfig(func(c *config.Config) { c.Displays = append([]string{}, list...) })
 }
 
 // --- StatusNotifierItem object ---

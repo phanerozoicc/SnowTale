@@ -13,47 +13,60 @@ const (
 	hitNone kind = iota
 	hitSlider
 	hitToggle
+	hitDisplay
 	hitRadio
 	hitButton
 )
 
 // hit is one interactive rectangle of the current frame.
 type hit struct {
-	kind   kind
-	r      image.Rectangle
-	slider int // index into sliderDefs
-	toggle int // index into toggleRows
-	radio  int // index into radioDefs
-	opt    int // the radio option this hit selects
-	button int // index into buttonDefs
+	kind    kind
+	r       image.Rectangle
+	slider  int // index into sliderDefs
+	toggle  int // index into toggleRows
+	display int // index into the current monitor list
+	radio   int // index into radioDefs
+	opt     int // the radio option this hit selects
+	button  int // index into buttonDefs
 	// track is the slider's draggable span; r covers the whole row.
 	track image.Rectangle
 }
 
-// Layout y-coordinates, derived once. The window has no in-page title: the
-// title bar already says what the window is.
-var geo = computeLayout()
-
+// Layout y-coordinates. The window has no in-page title: the title bar
+// already says what the window is. Unlike the rest of the geometry the
+// display section is dynamic — monitors hotplug — so the coordinates are
+// recomputed from the monitor count on every refresh.
 type layoutGeo struct {
 	sliderY  [3]int
 	togglesY int // first toggle row; two columns of six
+	dispY    int // first display row; two columns of dispRows rows
+	dispRows int
 	radioY   [8]int
 	sep1Y    int
 	sep2Y    int
+	sep3Y    int // valid only with dispRows > 0
 	buttonsY int
 	statsY   int
 }
 
 // toggleRowH and radioRowH are the row pitches of the toggle columns and
-// the radio groups. 28/30 pixels keep the rows clickable while everything
-// still fits the fixed window.
+// the radio groups, compacted so the display section fits the fixed
+// window. dispRowH is the display section's pitch.
 const (
-	toggleRowH = 28
-	radioRowH  = 30
+	toggleRowH = 26
+	dispRowH   = 26
+	radioRowH  = 28
+	statsPad   = 32 // space reserved at the bottom edge for the stats line
 )
 
-func computeLayout() layoutGeo {
+// computeLayout derives every y coordinate from the number of display
+// rows. Two display rows (four monitors in two columns) is the most the
+// window fits: with more monitors the lower rows and eventually the
+// controls below them clip out of the window — rare enough (the config
+// file remains the escape hatch) that the window stays fixed-size.
+func computeLayout(dispRows int) layoutGeo {
 	var g layoutGeo
+	g.dispRows = dispRows
 	y := 14
 	// Three sliders.
 	for i := range g.sliderY {
@@ -69,6 +82,15 @@ func computeLayout() layoutGeo {
 	y += 8
 	g.sep2Y = y
 	y += 10
+	// Displays: two columns of dispRows rows. The section exists at all
+	// only with more than one monitor (see buildLayout).
+	g.dispY = y
+	y += dispRows * dispRowH
+	if dispRows > 0 {
+		y += 8
+		g.sep3Y = y
+		y += 10
+	}
 	for i := range g.radioY {
 		g.radioY[i] = y
 		y += radioRowH
@@ -76,7 +98,9 @@ func computeLayout() layoutGeo {
 	y += 10
 	g.buttonsY = y
 	y += buttonH
-	g.statsY = y + 8
+	// The stats line anchors at the bottom edge rather than floating with
+	// the display section: the gap above it absorbs the dynamic part.
+	g.statsY = WinH - statsPad
 	return g
 }
 
@@ -137,9 +161,31 @@ func trackFrac(tr image.Rectangle, x int) float64 {
 	return f
 }
 
-// layout computes every hit rectangle. It is a pure function of the
-// geometry so tests can click anywhere without a running window.
-func layout() []hit {
+// monitorLabel is one display chip's text: name, resolution and the
+// primary mark, e.g. "HDMI-0 1920×1080（主）".
+func monitorLabel(m tray.Monitor) string {
+	s := m.Name + " " + itoa(m.Width) + "×" + itoa(m.Height)
+	if m.Primary {
+		s += "（主）"
+	}
+	return s
+}
+
+// displayRows is the display section's row count for a monitor list: two
+// columns, and — like the tray menu before it — no section at all when a
+// single monitor leaves nothing to choose.
+func displayRows(mons []tray.Monitor) int {
+	if len(mons) < 2 {
+		return 0
+	}
+	return (len(mons) + 1) / 2
+}
+
+// buildLayout computes the geometry and every hit rectangle for a monitor
+// list. It is a pure function so tests can click anywhere without a
+// running window.
+func buildLayout(mons []tray.Monitor) ([]hit, layoutGeo) {
+	geo := computeLayout(displayRows(mons))
 	var hits []hit
 
 	// Sliders: the label occupies the left, the value the right; the track
@@ -167,6 +213,22 @@ func layout() []hit {
 			toggle: i,
 			r:      image.Rect(x, y, x+colW-12, y+toggleRowH-2),
 		})
+	}
+
+	// Displays: the same switch layout as the toggles, one chip per
+	// monitor. Order matches the monitor list.
+	if len(mons) > 1 {
+		for i := range mons {
+			col := i % 2
+			row := i / 2
+			x := margin + col*colW
+			y := geo.dispY + row*dispRowH
+			hits = append(hits, hit{
+				kind:    hitDisplay,
+				display: i,
+				r:       image.Rect(x, y, x+colW-12, y+dispRowH-2),
+			})
+		}
 	}
 
 	// Radios: label column on the left, one hit per option.
@@ -197,7 +259,7 @@ func layout() []hit {
 			r:      image.Rect(x, geo.buttonsY, x+bw, geo.buttonsY+buttonH),
 		})
 	}
-	return hits
+	return hits, geo
 }
 
 // optionWidth approximates a label's pixel width at the panel's text size:

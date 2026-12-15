@@ -43,14 +43,17 @@ func TestSelectorMatch(t *testing.T) {
 
 // Outputs with the same name on different X screens (Xvfb calls its only output
 // "screen" on every screen) are told apart by a "#n" suffix: that suffix is what
-// --list-displays shows, so it has to select exactly that monitor.
+// --list-displays shows, so it has to select exactly that monitor. The bare
+// first duplicate is exactly one monitor's full name, so it must select only
+// that one — otherwise its snow could never be turned off alone (the prefix
+// rule would drag the suffixed duplicates along).
 func TestSelectorMatchDuplicateNames(t *testing.T) {
 	dup := []Info{
 		{Name: "screen", Screen: 0, Width: 1920, Height: 1080},
 		{Name: "screen#2", Screen: 1, Width: 1280, Height: 800},
 	}
 	cases := map[string][]bool{
-		"screen":    {true, true},
+		"screen":    {true, false}, // exact full name of the first duplicate
 		"screen#2":  {false, true},
 		"SCREEN#2 ": {false, true},
 		"screen#1":  {false, false},

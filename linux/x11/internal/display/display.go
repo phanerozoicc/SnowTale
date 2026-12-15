@@ -194,6 +194,23 @@ func (s Selector) Match(all []Info) (selected []bool, unmatched []string) {
 		idx, numErr := strconv.Atoi(tok)
 		isNum := numErr == nil
 		hit := false
+		// An exact full name wins over the prefix rule: "screen" is the
+		// exact name of the first duplicate and must select only it —
+		// otherwise (as a prefix) it would match "screen#2" as well and
+		// the bare first duplicate could never be selected alone. Both
+		// the settings window and hand-written configs spell monitor
+		// names exactly as --list-displays prints them.
+		if !isNum && !strings.EqualFold(tok, "primary") {
+			t := fold(tok)
+			for i := range all {
+				if fold(all[i].Name) == t {
+					selected[i], hit = true, true
+				}
+			}
+		}
+		if hit {
+			continue
+		}
 		for i := range all {
 			if isNum {
 				if idx == i {
@@ -221,7 +238,8 @@ func (s Selector) Match(all []Info) (selected []bool, unmatched []string) {
 // nameMatches compares an output name with a user token: equal or prefix,
 // ignoring case and separators ("edp" matches "eDP-1", "hdmi1" matches
 // "HDMI-1"). A token with the "#n" suffix that --list-displays gives a duplicate
-// names exactly that monitor; without it, the token names every duplicate.
+// names exactly that monitor; without it, the token names every duplicate —
+// unless it is exactly one monitor's full name, which Match resolves first.
 func nameMatches(name, tok string) bool {
 	n := fold(name)
 	t := fold(tok)

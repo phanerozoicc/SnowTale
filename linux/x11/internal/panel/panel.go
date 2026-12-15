@@ -5,6 +5,7 @@ import (
 	"log"
 	"math/bits"
 
+	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/config"
 	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/tray"
 	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/x11"
 )
@@ -16,6 +17,11 @@ type Hooks struct {
 	// State reads the app's current tray/state snapshot. It must be a cheap
 	// mutex-protected read: the panel calls it at about 1 Hz and on redraws.
 	State func() tray.State
+	// Monitors reads the connected displays with their selection state.
+	// The display section re-enumerates on every refresh, so hotplugged
+	// monitors appear and disappear without reopening the window. Nil
+	// means the panel shows no display section (tests).
+	Monitors func() []tray.Monitor
 	// ConfigPath is the config file every control edits (tray.EditConfig).
 	ConfigPath string
 
@@ -50,6 +56,8 @@ type Panel struct {
 	img    *image.RGBA
 
 	hits []hit
+	geo  layoutGeo
+	mons []tray.Monitor // the monitor list the current layout was built from
 	cv   canvas
 
 	dragging bool // a slider drag is in progress
@@ -238,7 +246,10 @@ func (p *Panel) Open() {
 
 	p.win, p.gc = win, gc
 	p.img = image.NewRGBA(image.Rect(0, 0, WinW, WinH))
-	p.hits = layout()
+	if p.hooks.Monitors != nil {
+		p.mons = p.hooks.Monitors()
+	}
+	p.hits, p.geo = buildLayout(p.mons)
 	p.open = true
 
 	if err := p.c.MapWindow(win); err != nil {
@@ -355,6 +366,8 @@ func (p *Panel) pointer(evType byte, x, y int, detail byte) {
 		switch h.kind {
 		case hitToggle:
 			p.applyToggle(h.toggle)
+		case hitDisplay:
+			p.applyDisplay(h.display)
 		case hitRadio:
 			p.applyRadio(h.radio, h.opt)
 		case hitButton:
@@ -404,15 +417,100 @@ func (p *Panel) applyRadio(ri, oi int) {
 	p.c.Flush()
 }
 
+// displaySelection computes the explicit name list a click on one display
+// chip writes into the config. It is a pure function so the rules can be
+// tested without an X connection:
+//
+//   - Every monitor selected writes [] (the empty list is the config's
+//     "all displays" sentinel — a future hotplugged monitor joins in).
+//   - Unselecting the LAST selected monitor is impossible to represent:
+//     an empty list means "all", the exact opposite of what the click
+//     asked for. The click is refused (ok = false) and the chip stays on.
+func displaySelection(mons []tray.Monitor, idx int) (list []string, ok bool) {
+	if idx < 0 || idx >= len(mons) {
+		return nil, false
+	}
+	target := !mons[idx].Selected
+	if !target {
+		on := 0
+		for _, m := range mons {
+			if m.Selected {
+				on++
+			}
+		}
+		if on <= 1 {
+			return nil, false
+		}
+	}
+	list = []string{}
+	for i, m := range mons {
+		sel := m.Selected
+		if i == idx {
+			sel = target
+		}
+		if sel {
+			list = append(list, m.Name)
+		}
+	}
+	if len(list) == len(mons) {
+		list = []string{} // everything selected is spelled "all"
+	}
+	return list, true
+}
+
+// applyDisplay flips one monitor's snow coverage. The raw config selection
+// can mix names, indices and the word "all", but once the user picks
+// monitors by clicking, the explicit name list replaces it — entries for
+// unplugged monitors and index tokens do not survive, same rule the tray
+// submenu had.
+func (p *Panel) applyDisplay(i int) {
+	list, ok := displaySelection(p.mons, i)
+	if !ok {
+		// The last selected monitor may not turn off (see displaySelection).
+		// There is no error styling in the panel; the chip simply stays on.
+		log.Printf("设置：至少保留一个显示器下雪")
+		return
+	}
+	tray.EditConfig(p.hooks.ConfigPath, func(c *config.Config) {
+		c.Displays = append([]string{}, list...)
+	})
+	p.Refresh()
+	p.c.Flush()
+}
+
 // Refresh re-reads the state snapshot and redraws if the window is open.
 // The app calls it after a config reload; Tick calls it once a second for
-// the stats line.
+// the stats line. The monitor list is re-enumerated here as well: displays
+// hotplug, and the section's rows (and everything below them) follow the
+// count — a monitor that vanishes simply drops out of the list.
 func (p *Panel) Refresh() {
 	if !p.open || p.hooks.State == nil {
 		return
 	}
+	if p.hooks.Monitors != nil {
+		mons := p.hooks.Monitors()
+		if !sameMonitors(mons, p.mons) {
+			p.mons = mons
+			p.hits, p.geo = buildLayout(mons)
+		}
+	}
 	p.cv.st = p.hooks.State()
 	p.Redraw()
+}
+
+// sameMonitors compares two monitor lists; the layout is rebuilt only when
+// the count or a name/selection actually changed, so the once-a-second
+// refresh does not reshuffle anything underneath a click in progress.
+func sameMonitors(a, b []tray.Monitor) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // Redraw renders the current frame and pushes it to the window.
@@ -422,6 +520,8 @@ func (p *Panel) Redraw() {
 	}
 	p.cv.img = p.img
 	p.cv.hits = p.hits
+	p.cv.geo = p.geo
+	p.cv.mons = p.mons
 	if p.fontOK {
 		render(&p.cv)
 	}

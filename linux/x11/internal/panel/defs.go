@@ -14,10 +14,11 @@ import (
 )
 
 // Window geometry. The window is fixed-size: everything fits, nothing
-// scrolls.
+// scrolls. The height assumes at most two rows of display chips (four
+// monitors); with fewer the bottom padding simply grows.
 const (
 	WinW = 560
-	WinH = 660
+	WinH = 706
 
 	margin   = 20
 	contentW = WinW - 2*margin

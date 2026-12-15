@@ -96,7 +96,9 @@ type App struct {
 
 	// tray is the StatusNotifierItem in the desktop panel, nil when the
 	// session bus has no watcher (or the tray is disabled). trayMu guards
-	// the state snapshot the dbus handlers read.
+	// the state snapshot the dbus handlers read; trayMonitors is the
+	// monitor list refreshDisplays maintains, for the settings window's
+	// display section.
 	tray         *tray.Tray
 	trayMu       sync.RWMutex
 	trayState    tray.State
@@ -200,6 +202,7 @@ func (a *App) run() error {
 	act := a.trayActions()
 	a.panel = panel.New(a.c, panel.Hooks{
 		State:        a.readTrayState,
+		Monitors:     a.readMonitors,
 		ConfigPath:   a.opt.ConfigPath,
 		SweepNow:     act.SweepNow,
 		ShakeItOff:   act.ShakeItOff,
@@ -323,6 +326,15 @@ func (a *App) readTrayState() tray.State {
 	return a.trayState
 }
 
+// readMonitors is the settings window's monitor list: the same snapshot
+// refreshDisplays maintains for every overlay decision, copy included so
+// the panel never shares the mutable backing array.
+func (a *App) readMonitors() []tray.Monitor {
+	a.trayMu.RLock()
+	defer a.trayMu.RUnlock()
+	return append([]tray.Monitor{}, a.trayMonitors...)
+}
+
 // refreshTrayState updates the snapshot the tray menu reads. Cheap enough
 // to run once per main-loop iteration: a few field copies and a short sum.
 func (a *App) refreshTrayState() {
@@ -332,9 +344,6 @@ func (a *App) refreshTrayState() {
 		FlakeSize:      a.cfg.FlakeSize,
 		Wind:           a.cfg.Wind,
 		FPS:            a.cfg.FPS,
-		Displays:       append([]string{}, a.cfg.Displays...),
-		Monitors:       append([]tray.Monitor{}, a.trayMonitors...),
-		MonitorsKnown:  len(a.trayMonitors) > 0,
 		SnowOnWindows:  a.cfg.SnowOnWindows,
 		AutoPlow:       a.cfg.AutoPlow,
 		Snowballs:      a.cfg.Snowballs,
@@ -663,7 +672,7 @@ func (a *App) refreshDisplays() error {
 	for _, u := range unmatched {
 		log.Printf("警告：没有与 %q 匹配的显示器（--list-displays 可以查看名称）", u)
 	}
-	// The tray menu shows the same list.
+	// The settings window's display section shows the same list.
 	mons := make([]tray.Monitor, len(all))
 	for i, info := range all {
 		mons[i] = tray.Monitor{

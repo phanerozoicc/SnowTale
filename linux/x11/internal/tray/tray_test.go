@@ -9,21 +9,15 @@ import (
 	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/config"
 )
 
-// testState is a full-featured menu state: two monitors, snowing.
+// testState is a full-featured menu state: snowing, with stats to show.
 func testState() State {
 	return State{
-		Paused:    false,
-		Intensity: config.Presets["normal"],
-		FPS:       60,
-		Displays:  []string{"eDP-1"},
-		Monitors: []Monitor{
-			{Name: "eDP-1", Width: 1920, Height: 1080, Primary: true, Selected: true},
-			{Name: "HDMI-1", Width: 2560, Height: 1440, Selected: false},
-		},
-		MonitorsKnown: true,
-		FlakesToday:   42,
-		SnowmenBuilt:  1,
-		PlowTrips:     3,
+		Paused:       false,
+		Intensity:    config.Presets["normal"],
+		FPS:          60,
+		FlakesToday:  42,
+		SnowmenBuilt: 1,
+		PlowTrips:    3,
 	}
 }
 
@@ -91,8 +85,7 @@ func TestLayoutMarshalling(t *testing.T) {
 }
 
 // TestLayoutStructure checks the menu the user actually sees: pause item,
-// the three submenus with their entries, the stats and the quit item, all
-// with stable ids.
+// settings, the stats and the quit item, all with stable ids.
 func TestLayoutStructure(t *testing.T) {
 	tr := &Tray{stateFn: testState}
 	m := newMenu(tr)
@@ -142,18 +135,6 @@ func TestLayoutStructure(t *testing.T) {
 	if label(idSettings) != "设置…" {
 		t.Errorf("settings label = %q", label(idSettings))
 	}
-	if label(idDisplaysSub) != "全部" {
-		t.Errorf("first display item = %q", label(idDisplaysSub))
-	}
-	if !strings.Contains(label(idDisplaysSub+1), "eDP-1") || !strings.Contains(label(idDisplaysSub+1), "主显示器") {
-		t.Errorf("primary monitor label = %q", label(idDisplaysSub+1))
-	}
-	if toggle(idDisplaysSub) != 0 {
-		t.Errorf("not-all selection: 全部 should be unchecked")
-	}
-	if toggle(idDisplaysSub+1) != 1 || toggle(idDisplaysSub+2) != 0 {
-		t.Errorf("monitor checks wrong")
-	}
 	if label(idStatFlakes) != "落地雪花 42" {
 		t.Errorf("flakes label = %q", label(idStatFlakes))
 	}
@@ -167,8 +148,10 @@ func TestLayoutStructure(t *testing.T) {
 		t.Errorf("quit label = %q", label(idQuit))
 	}
 
-	// The menu is deliberately small: everything beyond pause, displays,
-	// settings, the stats and quit lives in the settings window.
+	// The menu is deliberately small: everything beyond pause, settings,
+	// the stats and quit lives in the settings window. The display
+	// selection in particular must NOT appear here (submenu expansion is
+	// broken in the GNOME shell's appindicator menu).
 	root := byID[0]
 	ids := []int32{}
 	for _, cv := range root.Children {
@@ -181,8 +164,11 @@ func TestLayoutStructure(t *testing.T) {
 			t.Fatalf("decode root child: %v", err)
 		}
 		ids = append(ids, child.ID)
+		if label, _ := child.Props["label"].Value().(string); strings.Contains(label, "显示器") {
+			t.Errorf("menu still has a display item: %q", label)
+		}
 	}
-	want := []int32{idPause, idDisplays, idSettings, idSepStats, idStatsHead,
+	want := []int32{idPause, idSettings, idSepStats, idStatsHead,
 		idStatFlakes, idStatSnowmen, idStatPlows, idSepQuit, idQuit}
 	if len(ids) != len(want) {
 		t.Errorf("root children = %v, want exactly %v", ids, want)

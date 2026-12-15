@@ -13,30 +13,49 @@ import (
 	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/tray"
 )
 
+// twoMons is the typical two-monitor list the layout tests use.
+func twoMons() []tray.Monitor {
+	return []tray.Monitor{
+		{Name: "eDP-1", Width: 1920, Height: 1080, Primary: true, Selected: true},
+		{Name: "HDMI-1", Width: 2560, Height: 1440, Selected: true},
+	}
+}
+
 // TestLayoutFits checks the geometry against the fixed window: no hit
 // rectangle may leave the window, none may overlap a neighbour, and the
-// stats line must fit above the bottom edge.
+// stats line must fit above the bottom edge. The display section is
+// dynamic, so the check runs for zero, one, two, three and four monitors —
+// the sizes the window is designed around.
 func TestLayoutFits(t *testing.T) {
-	hits := layout()
-	if len(hits) == 0 {
-		t.Fatal("no hits")
+	lists := [][]tray.Monitor{
+		nil,
+		twoMons()[:1],
+		twoMons(),
+		append(append([]tray.Monitor{}, twoMons()...), tray.Monitor{Name: "DP-1", Width: 1920, Height: 1080}),
+		append(append([]tray.Monitor{}, twoMons()...), tray.Monitor{Name: "DP-1"}, tray.Monitor{Name: "DP-2"}),
 	}
-	win := image.Rect(0, 0, WinW, WinH)
-	for i, h := range hits {
-		if !h.r.In(win) {
-			t.Errorf("hit %d (%v) leaves the window: %v", i, h.kind, h.r)
+	for _, mons := range lists {
+		hits, geo := buildLayout(mons)
+		if len(hits) == 0 {
+			t.Fatal("no hits")
 		}
-		for j := i + 1; j < len(hits); j++ {
-			if h.r.Intersect(hits[j].r) != image.ZR {
-				// Sliders cover their whole row including the track;
-				// overlap between different controls is a misclick waiting
-				// to happen.
-				t.Errorf("hits %d and %d overlap: %v / %v", i, j, h.r, hits[j].r)
+		win := image.Rect(0, 0, WinW, WinH)
+		for i, h := range hits {
+			if !h.r.In(win) {
+				t.Errorf("%d monitors: hit %d (%v) leaves the window: %v", len(mons), i, h.kind, h.r)
+			}
+			for j := i + 1; j < len(hits); j++ {
+				if h.r.Intersect(hits[j].r) != image.ZR {
+					// Sliders cover their whole row including the track;
+					// overlap between different controls is a misclick waiting
+					// to happen.
+					t.Errorf("%d monitors: hits %d and %d overlap: %v / %v", len(mons), i, j, h.r, hits[j].r)
+				}
 			}
 		}
-	}
-	if geo.statsY+20 > WinH {
-		t.Errorf("stats line at y=%d does not fit the window height %d", geo.statsY, WinH)
+		if geo.statsY+20 > WinH {
+			t.Errorf("%d monitors: stats line at y=%d does not fit the window height %d", len(mons), geo.statsY, WinH)
+		}
 	}
 }
 
@@ -44,12 +63,13 @@ func TestLayoutFits(t *testing.T) {
 // button must be reachable through hit testing — a control that renders
 // but cannot be clicked is the classic immediate-mode bug.
 func TestHitAtCoversEveryControl(t *testing.T) {
-	hits := layout()
+	mons := twoMons()
+	hits, _ := buildLayout(mons)
 	center := func(r image.Rectangle) (int, int) {
 		return (r.Min.X + r.Max.X) / 2, (r.Min.Y + r.Max.Y) / 2
 	}
 	seen := map[[2]int]bool{}
-	sliders, buttons := 0, 0
+	sliders, buttons, displays := 0, 0, 0
 	radioOpts := map[int]int{}
 	for i, h := range hits {
 		x, y := center(h.r)
@@ -61,6 +81,8 @@ func TestHitAtCoversEveryControl(t *testing.T) {
 			sliders++
 		case hitToggle:
 			seen[[2]int{h.toggle, -1}] = true
+		case hitDisplay:
+			displays++
 		case hitRadio:
 			radioOpts[h.radio]++
 		case hitButton:
@@ -72,6 +94,9 @@ func TestHitAtCoversEveryControl(t *testing.T) {
 	}
 	if len(seen) != len(toggleRows) {
 		t.Errorf("toggles: %d hits for %d rows", len(seen), len(toggleRows))
+	}
+	if displays != len(mons) {
+		t.Errorf("displays: %d hits for %d monitors", displays, len(mons))
 	}
 	for ri, rd := range radioDefs {
 		if radioOpts[ri] != len(rd.opts) {
@@ -130,7 +155,7 @@ func TestSliderMapping(t *testing.T) {
 // must produce a config value within the tolerance the verification
 // checks. Uses the real layout, the same arithmetic the pointer code runs.
 func TestTrackFracClick(t *testing.T) {
-	hits := layout()
+	hits, _ := buildLayout(twoMons())
 	var tr image.Rectangle
 	for _, h := range hits {
 		if h.kind == hitSlider && h.slider == 0 {
@@ -163,6 +188,69 @@ func TestToggleFlip(t *testing.T) {
 		if reflect.DeepEqual(before, after) {
 			t.Errorf("toggle %q does not change the config", tr.label)
 		}
+	}
+}
+
+// TestDisplaySelection pins the rules of the display chips: unselecting one
+// of several writes the remaining names; selecting back to everything
+// writes the empty all-displays sentinel; and the last selected monitor
+// refuses to turn off — an empty list would mean "all", the opposite of
+// the click.
+func TestDisplaySelection(t *testing.T) {
+	// One of two off: the other name remains.
+	list, ok := displaySelection(twoMons(), 1)
+	if !ok || len(list) != 1 || list[0] != "eDP-1" {
+		t.Errorf("unchecking HDMI-1 = %v, %v; want [eDP-1], true", list, ok)
+	}
+	// Checking the last unchecked monitor returns to the empty sentinel.
+	partial := twoMons()
+	partial[1].Selected = false
+	list, ok = displaySelection(partial, 1)
+	if !ok || len(list) != 0 {
+		t.Errorf("re-checking HDMI-1 = %v, %v; want [], true", list, ok)
+	}
+	// Unchecking the only selected monitor is refused.
+	list, ok = displaySelection(partial, 0)
+	if ok {
+		t.Errorf("unchecking the last selected monitor = %v, true; want refusal", list)
+	}
+	// Three monitors, two selected: unchecking one of them is fine.
+	three := append(twoMons(), tray.Monitor{Name: "DP-1", Width: 1920, Height: 1080, Selected: false})
+	list, ok = displaySelection(three, 1)
+	if !ok || len(list) != 1 || list[0] != "eDP-1" {
+		t.Errorf("three monitors, unchecking HDMI-1 = %v, %v; want [eDP-1], true", list, ok)
+	}
+	// Out of range is a refusal, not a panic.
+	if _, ok := displaySelection(twoMons(), 5); ok {
+		t.Error("out-of-range index must refuse")
+	}
+}
+
+// TestMonitorLabel pins the chip text: name, resolution, primary mark.
+func TestMonitorLabel(t *testing.T) {
+	m := tray.Monitor{Name: "HDMI-0", Width: 1920, Height: 1080, Primary: true}
+	if got := monitorLabel(m); got != "HDMI-0 1920×1080（主）" {
+		t.Errorf("monitorLabel = %q", got)
+	}
+	m.Primary = false
+	if got := monitorLabel(m); got != "HDMI-0 1920×1080" {
+		t.Errorf("monitorLabel = %q", got)
+	}
+}
+
+// TestSingleMonitorHidesSection: with only one display there is nothing to
+// choose, so the section must not occupy layout space — same rule the tray
+// menu had.
+func TestSingleMonitorHidesSection(t *testing.T) {
+	if rows := displayRows(twoMons()[:1]); rows != 0 {
+		t.Errorf("one monitor: displayRows = %d, want 0", rows)
+	}
+	if rows := displayRows(twoMons()); rows != 1 {
+		t.Errorf("two monitors: displayRows = %d, want 1", rows)
+	}
+	three := append(twoMons(), tray.Monitor{Name: "DP-1"})
+	if rows := displayRows(three); rows != 2 {
+		t.Errorf("three monitors: displayRows = %d, want 2", rows)
 	}
 }
 
@@ -264,7 +352,11 @@ func TestFontCoversVocabulary(t *testing.T) {
 		add(bd.label)
 	}
 	add("今日统计落地雪花堆成雪人铲雪次·　fpsSnowTale 设置")
-	add("0123456789.-")
+	// The display chips are dynamic: monitor names are arbitrary ASCII,
+	// the label adds ×, the parentheses and 主, plus # for the duplicate
+	// suffix --list-displays prints.
+	add("0123456789.-×（）主显示器#")
+	add("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
 	for _, r := range vocab {
 		if r == ' ' || r == '　' {
 			continue
