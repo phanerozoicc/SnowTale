@@ -439,16 +439,24 @@ func findIn(n *node, id int32) *node {
 	return nil
 }
 
+// itemProps is one dbusmenu item-properties entry on the wire: (ia{sv}).
+type itemProps struct {
+	ID    int32
+	Props map[string]dbus.Variant
+}
+
 // GetGroupProperties implements com.canonical.dbusmenu.GetGroupProperties:
-// the full property map of each requested item.
-func (m *menu) GetGroupProperties(ids []int32, propertyNames []string) ([]dbus.Variant, *dbus.Error) {
+// the full property map of each requested item. The reply is a(ia{sv}) —
+// an array of tuples, NOT an array of variants of tuples. (Returning
+// variants instead breaks the shell's unpacking with "not iterable".)
+func (m *menu) GetGroupProperties(ids []int32, propertyNames []string) ([]itemProps, *dbus.Error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	filter := map[string]bool{}
 	for _, p := range propertyNames {
 		filter[p] = true
 	}
-	out := []dbus.Variant{}
+	out := []itemProps{}
 	for _, id := range ids {
 		n := findIn(m.root, id)
 		if n == nil {
@@ -460,10 +468,7 @@ func (m *menu) GetGroupProperties(ids []int32, propertyNames []string) ([]dbus.V
 				props[k] = pv
 			}
 		}
-		out = append(out, dbus.MakeVariant(struct {
-			ID    int32
-			Props map[string]dbus.Variant
-		}{n.id, props}))
+		out = append(out, itemProps{n.id, props})
 	}
 	return out, nil
 }

@@ -244,6 +244,12 @@ func (t *Tray) emitUpdates(structural bool, stats []int32) {
 		t.menu.mu.Unlock()
 		t.conn.Emit("/MenuBar", "com.canonical.dbusmenu.LayoutUpdated", rev, int32(0))
 	}
+	// ItemsPropertiesUpdated carries a(ia{sv}) as: one array holding every
+	// updated item. Emitting it once per item as an array of VARIANTS of
+	// tuples (the natural mistake) breaks the host's unpacking — GNOME's
+	// appindicator extension logs "JS ERROR: TypeError: (destructured
+	// parameter) is not iterable" and drops the menu entirely.
+	updated := []itemProps{}
 	for _, id := range stats {
 		n := t.menu.find(id)
 		if n == nil {
@@ -253,13 +259,10 @@ func (t *Tray) emitUpdates(structural bool, stats []int32) {
 		for k, pv := range n.props {
 			props[k] = pv
 		}
-		updated := []dbus.Variant{
-			dbus.MakeVariant(struct {
-				ID    int32
-				Props map[string]dbus.Variant
-			}{id, props}),
-		}
-		removed := []dbus.Variant{}
+		updated = append(updated, itemProps{id, props})
+	}
+	if len(updated) > 0 {
+		removed := []string{} // the spec says as — an empty av would mistype the array
 		t.conn.Emit("/MenuBar", "com.canonical.dbusmenu.ItemsPropertiesUpdated", updated, removed)
 	}
 }
