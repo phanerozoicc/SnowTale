@@ -121,7 +121,10 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o snowtale-linux-arm64 .
 | `--scale` | `auto` | 雪花缩放倍数；`auto` 按显示器 DPI 估算 |
 | `--config` | 见下文 | 配置文件路径 |
 | `--save` | | 把当前全部设置写进配置文件，然后照常运行 |
+| `--no-tray` | | 不在桌面顶栏显示托盘图标 |
 | `--verbose` | | 每 5 秒打印一行统计 |
+
+有会话总线时程序会在桌面顶栏放一个雪花托盘图标（StatusNotifierItem）：点开可以暂停/继续下雪，调整密度、显示器、帧率（改动会写回配置文件并立即生效），查看今日统计或退出。桌面没有提供 StatusNotifierWatcher 时图标不出现，程序照常运行。暂停时图标会变暗。
 
 ```bash
 kill -USR1 <PID>   # 暂停 / 继续
@@ -129,7 +132,7 @@ kill -HUP  <PID>   # 重新读取配置文件
 kill -TERM <PID>   # 退出
 ```
 
-设置保存在 `$XDG_CONFIG_HOME/snowtale/config.json`（没有 `XDG_CONFIG_HOME` 时是 `~/.config/snowtale/config.json`）。启动时给出的参数优先于文件里的值；`--displays` 会把显示器选择写回文件（不想写回就加 `--no-save`）。文件里的键：`displays`、`intensity`、`flakeSize`、`wind`、`fps`、`style`、`idleSeconds`、`transparency`、`scale`。`--save` 可以生成一份完整的文件作为模板。
+设置保存在 `$XDG_CONFIG_HOME/snowtale/config.json`（没有 `XDG_CONFIG_HOME` 时是 `~/.config/snowtale/config.json`）。启动时给出的参数优先于文件里的值；`--displays` 会把显示器选择写回文件（不想写回就加 `--no-save`）。文件里的键：`displays`、`intensity`、`flakeSize`、`wind`、`fps`、`style`、`idleSeconds`、`transparency`、`scale`、`tray`。`--save` 可以生成一份完整的文件作为模板。
 
 ### 注意
 

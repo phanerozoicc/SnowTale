@@ -42,6 +42,7 @@ type cli struct {
 	configPath   string
 	save         bool
 	noSave       bool
+	noTray       bool
 	force        bool
 	verbose      bool
 	version      bool
@@ -157,6 +158,9 @@ func (c *cli) apply(cfg *config.Config) {
 	if c.set["scale"] {
 		cfg.Scale = strings.TrimSpace(c.scale)
 	}
+	if c.noTray {
+		cfg.Tray = false
+	}
 }
 
 // splitList splits a --displays value on commas and spaces.
@@ -192,6 +196,7 @@ func parseFlags(args []string, stdout, stderr io.Writer) (*cli, error) {
 	fs.StringVar(&c.configPath, "config", "", "配置文件")
 	fs.BoolVar(&c.save, "save", false, "保存")
 	fs.BoolVar(&c.noSave, "no-save", false, "不保存")
+	fs.BoolVar(&c.noTray, "no-tray", false, "不显示托盘图标")
 	fs.BoolVar(&c.force, "force", false, "强制")
 	fs.BoolVar(&c.verbose, "verbose", false, "统计")
 	fs.BoolVar(&c.version, "version", false, "版本")
@@ -267,6 +272,7 @@ func printUsage(w io.Writer) {
   --config PATH               配置文件（默认 ~/.config/snowtale/config.json）
   --save                      把当前所有设置写入配置文件
   --no-save                   不把 --displays 的选择写入配置文件
+  --no-tray                   不在桌面顶栏显示托盘图标
   --verbose                   每 5 秒输出一行运行统计
   --version                   显示版本
   --help, -h                  显示本帮助

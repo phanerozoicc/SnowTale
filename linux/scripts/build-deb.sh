@@ -35,10 +35,14 @@ for arch in $ARCHES; do
     pkg="$WORK/root-$arch"
     echo "==> 构建 $arch"
     mkdir -p "$pkg/DEBIAN" "$pkg/usr/bin" "$pkg$SHARE/gnome42" "$pkg$SHARE/gnome45" \
-        "$pkg/usr/share/doc/snowtale"
+        "$pkg/usr/share/doc/snowtale" "$pkg/usr/share/applications" \
+        "$pkg/usr/share/icons/hicolor/scalable/apps"
 
     (cd "$ROOT/linux/x11" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" \
         go build -buildvcs=false -trimpath -ldflags "-s -w" -o "$pkg/usr/bin/snowtale" .)
+    # 启动台/应用菜单入口与图标（托盘图标由程序自己在运行时用 StatusNotifierItem 提供）。
+    cp "$ROOT/linux/x11/packaging/snowtale.desktop" "$pkg/usr/share/applications/"
+    cp "$ROOT/linux/x11/packaging/snowtale.svg" "$pkg/usr/share/icons/hicolor/scalable/apps/"
     cp -R "$WORK/ext/stage-gnome42/$UUID" "$pkg$SHARE/gnome42/"
     cp -R "$WORK/ext/stage-gnome45/$UUID" "$pkg$SHARE/gnome45/"
     mkdir -p "$pkg/usr/share/gnome-shell/extensions"

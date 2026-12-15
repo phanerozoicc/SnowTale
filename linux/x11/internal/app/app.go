@@ -12,12 +12,14 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/config"
 	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/display"
 	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/scene"
+	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/tray"
 	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/winlist"
 	"github.com/zeyu-snowtale/SnowTale/linux/x11/internal/x11"
 )
@@ -72,6 +74,7 @@ type App struct {
 	over     []*overlay
 	settings *scene.Settings    // shared by every overlay's scene
 	crew     *scene.Coordinator // the multi-monitor buddy coordinator
+	sched    *scene.Scheduler   // the computer-wide festive scheduler (sweeps, sleigh flights, meteors)
 
 	argbOK []bool             // per screen: a 32-bit visual with alpha exists
 	comp   []bool             // per screen: a compositor owns _NET_WM_CM_S<n>
@@ -88,6 +91,14 @@ type App struct {
 	lock     *os.File
 	rrBase   byte
 	errCount int
+
+	// tray is the StatusNotifierItem in the desktop panel, nil when the
+	// session bus has no watcher (or the tray is disabled). trayMu guards
+	// the state snapshot the dbus handlers read.
+	tray         *tray.Tray
+	trayMu       sync.RWMutex
+	trayState    tray.State
+	trayMonitors []tray.Monitor
 }
 
 type raiseState struct {
@@ -165,6 +176,7 @@ func (a *App) run() error {
 	defer a.releaseInstance()
 	a.applySettings()
 	a.crew = scene.NewCoordinator(func() *scene.Settings { return settingsOf(a) }, uint32(a.seed))
+	a.sched = scene.NewScheduler(func() []*scene.Scene { return scenesOf(a) }, func() *scene.Settings { return settingsOf(a) })
 	if err := a.setup(); err != nil {
 		return err
 	}
@@ -176,6 +188,73 @@ func (a *App) run() error {
 // reads them through this indirection because the snapshot is replaced on
 // reload).
 func settingsOf(a *App) *scene.Settings { return a.settings }
+
+// scenesOf lists the live scenes for the computer-wide festive scheduler.
+// The slice is rebuilt every call; the scheduler only reads it.
+func scenesOf(a *App) []*scene.Scene {
+	out := make([]*scene.Scene, 0, len(a.over))
+	for _, o := range a.over {
+		if o.sc != nil {
+			out = append(out, o.sc)
+		}
+	}
+	return out
+}
+
+// startTray puts the StatusNotifierItem on the session bus. It runs after
+// the overlays exist so the menu's display list reflects them; a session
+// bus without a watcher only means the app runs without a tray icon.
+func (a *App) startTray() {
+	if !a.cfg.Tray {
+		return
+	}
+	a.refreshTrayState()
+	tr, err := tray.New(a.opt.ConfigPath, a.readTrayState)
+	if err != nil {
+		log.Printf("托盘图标不可用，程序继续运行：%v", err)
+		return
+	}
+	a.tray = tr
+}
+
+// readTrayState is the tray's view into the app. The dbus handlers call it
+// from their own goroutines, so it is a plain snapshot read.
+func (a *App) readTrayState() tray.State {
+	a.trayMu.RLock()
+	defer a.trayMu.RUnlock()
+	return a.trayState
+}
+
+// refreshTrayState updates the snapshot the tray menu reads. Cheap enough
+// to run once per main-loop iteration: a few field copies and a short sum.
+func (a *App) refreshTrayState() {
+	st := tray.State{
+		Paused:        a.paused,
+		Intensity:     a.cfg.Intensity,
+		FPS:           a.cfg.FPS,
+		Displays:      append([]string{}, a.cfg.Displays...),
+		Monitors:      append([]tray.Monitor{}, a.trayMonitors...),
+		MonitorsKnown: len(a.trayMonitors) > 0,
+	}
+	for _, o := range a.over {
+		st.FlakesToday += o.sc.Stats.FlakesToday
+		st.SnowmenBuilt += o.sc.Stats.SnowmenBuilt
+		st.PlowTrips += o.sc.Stats.PlowTrips
+	}
+	a.trayMu.Lock()
+	a.trayState = st
+	a.trayMu.Unlock()
+}
+
+// syncTray re-reads the snapshot into the menu and emits the updates; it
+// runs when something the menu shows has just changed.
+func (a *App) syncTray() {
+	if a.tray == nil {
+		return
+	}
+	a.refreshTrayState()
+	a.tray.Sync()
+}
 
 // checkWayland refuses to run inside a Wayland session unless forced: an
 // X11 overlay can only cover Xwayland's own windows, never Wayland ones.
@@ -282,6 +361,7 @@ func (a *App) setup() error {
 		return err
 	}
 	a.syncCrew()
+	a.startTray()
 	for i := range screens {
 		log.Printf("屏幕 %d：%s", i, describeMode(a.argbOK[i], a.comp[i]))
 	}
@@ -429,6 +509,17 @@ func (a *App) refreshDisplays() error {
 	for _, u := range unmatched {
 		log.Printf("警告：没有与 %q 匹配的显示器（--list-displays 可以查看名称）", u)
 	}
+	// The tray menu shows the same list.
+	mons := make([]tray.Monitor, len(all))
+	for i, info := range all {
+		mons[i] = tray.Monitor{
+			Name: info.Name, Width: info.Width, Height: info.Height,
+			Primary: info.Primary, Selected: sel[i],
+		}
+	}
+	a.trayMu.Lock()
+	a.trayMonitors = mons
+	a.trayMu.Unlock()
 	// Overlays whose monitor disappeared or was deselected go away.
 	kept := a.over[:0]
 	for _, o := range a.over {
@@ -460,6 +551,7 @@ func (a *App) refreshDisplays() error {
 		o.report()
 	}
 	a.syncCrew()
+	a.syncTray()
 	if len(a.over) == 0 {
 		if err := a.c.Flush(); err != nil {
 			return err
@@ -733,6 +825,7 @@ func (a *App) togglePause() {
 	} else {
 		log.Printf("继续下雪")
 	}
+	a.syncTray()
 }
 
 // reload is SIGHUP: read the config file again and apply it.
@@ -765,6 +858,13 @@ func (a *App) reload() {
 	if transparencyChanged {
 		a.rebuild(-1)
 	}
+	if a.cfg.Tray && a.tray == nil {
+		a.startTray()
+	} else if !a.cfg.Tray && a.tray != nil {
+		a.tray.Close()
+		a.tray = nil
+	}
+	a.syncTray()
 	log.Printf("配置已重新加载：%s", describeConfig(cfg))
 }
 
@@ -812,6 +912,10 @@ func styleName(style string) string {
 
 // shutdown takes the snow off the screen and frees everything.
 func (a *App) shutdown() {
+	if a.tray != nil {
+		a.tray.Close()
+		a.tray = nil
+	}
 	for _, o := range a.over {
 		o.clear()
 	}
@@ -853,6 +957,7 @@ func (a *App) loop() error {
 
 	for {
 		now := time.Now()
+		a.refreshTrayState()
 		if !now.Before(poll) {
 			poll = now.Add(pollEvery)
 			a.pollCompositor()
@@ -976,6 +1081,9 @@ func (a *App) frame(dt float64, st *stats, rrDue, raiseDue *time.Time) error {
 	a.beginFrame(rrDue, raiseDue)
 	if a.crew != nil {
 		a.crew.Tick(dt)
+	}
+	if a.sched != nil {
+		a.sched.Tick(dt)
 	}
 	for _, o := range a.over {
 		if d := time.Duration(dt * float64(time.Second)); d > st.gap {

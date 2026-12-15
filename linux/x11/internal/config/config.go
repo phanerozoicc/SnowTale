@@ -102,6 +102,8 @@ type Config struct {
 	BuddyVisiting bool
 	// OverFullscreen draws the snow over fullscreen windows too.
 	OverFullscreen bool
+	// Tray shows the StatusNotifierItem tray icon in the desktop panel.
+	Tray bool
 }
 
 // Default returns the settings used when no file exists.
@@ -128,6 +130,7 @@ func Default() Config {
 		Buddies:        true,
 		BuddyVisiting:  true,
 		OverFullscreen: true,
+		Tray:           true,
 	}
 }
 
@@ -439,6 +442,7 @@ func Parse(data []byte) (Config, error) {
 	cfg.Buddies = boolean("buddies", cfg.Buddies)
 	cfg.BuddyVisiting = boolean("buddyvisiting", cfg.BuddyVisiting)
 	cfg.OverFullscreen = boolean("overfullscreen", cfg.OverFullscreen)
+	cfg.Tray = boolean("tray", cfg.Tray)
 	return cfg, parseErr
 }
 
@@ -482,11 +486,12 @@ func (c Config) MarshalJSON() ([]byte, error) {
 		Buddies        bool     `json:"buddies"`
 		BuddyVisiting  bool     `json:"buddyVisiting"`
 		OverFullscreen bool     `json:"overFullscreen"`
+		Tray           bool     `json:"tray"`
 	}{
 		c.Displays, c.Intensity, c.FlakeSize, c.Wind, c.Sway, c.FPS, c.Style,
 		c.IdleSeconds, c.Transparency, c.Scale, c.DriftDepth, c.SnowOnWindows,
 		c.Snowballs, c.AutoPlow, c.Garlands, c.Trees, c.Santa, c.SantaInterval,
-		c.Buddies, c.BuddyVisiting, c.OverFullscreen,
+		c.Buddies, c.BuddyVisiting, c.OverFullscreen, c.Tray,
 	}
 	if out.Displays == nil {
 		out.Displays = []string{}

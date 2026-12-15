@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=SnowTale 雪花
+GenericName=Desktop Snow
+Comment=冬日圣诞桌面飘雪与桌面伙伴（X11 版）
+Exec=snowtale
+Icon=snowtale
+Terminal=false
+Categories=Utility;Amusement;
+Keywords=snow;christmas;winter;desktop;雪;圣诞;
+StartupNotify=false

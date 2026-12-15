@@ -65,7 +65,7 @@ macOS 安装包由 GitHub 的 macOS 机器编译，本机只需要 git 和登录
 - **横排双屏没在真机上试过。**“从侧边走到另一块屏”只在两台显示器左右相邻时发生。手头这台 Mac 的两块屏上下排列，所以这条路径只经过代码审阅。
 - **CI 覆盖不到多显示器。** GitHub 的 macOS 机器只有一块 1024×768 的显示器，CI 里也只跑冒烟测试；遮挡、全屏、串门、伙伴团四套只在 Mac 本地跑过。可以把其中不依赖真实双屏的部分接进 CI。
 - **Linux 版正转向 X11 独立程序承载完整场景。** 场景库（buddies、snowballs、piles、festive、particles 的 Go 移植，`linux/x11/internal/scene/`，测试全绿）已完成但尚未接入 app；接入工作分三块：窗口枚举（winlist）、渲染接线、交互输入。GNOME 扩展保留给 Wayland；其在 Xorg+NVIDIA 的渲染事故见上面「教训」。
-- **X11 程序没有用户界面**——扩展在 macOS 风格顶栏菜单里提供的开关下雪、选显示器、统计、偏好设置，X11 程序目前只有命令行参数 + 配置文件 + SIGHUP 重载。要不要托盘图标/控制窗口（纯 Go、无 GTK 依赖是个硬约束，xdg-tray 协议或自绘小窗）是产品决策，未定。
+- **X11 程序的用户界面**：2026-12-15 用户反馈后补全中——启动台 .desktop 入口 + 图标已装（用户级 `~/.local/share/applications`，.deb 的 packaging/ 也加了）；顶栏托盘图标走 StatusNotifierItem + com.canonical.dbusmenu（godbus/dbus.v5，项目第一个外部依赖），实现中。机器上 ubuntu-appindicators 扩展在跑、watcher 在线，FlClash 等已在用同一路径。
 - **X11 完整场景已接入并实机验证（2026-12-14 晚，`855f0a1`）**：双屏满 60fps，帧耗时 5-8ms，整机 CPU 增加约 +2.8%（16 核机器）；光栅经精灵缓存优化后 26ms→2.5ms/帧。剩余成本是 X 传输序列化（每帧约 730 个小 PutImage 请求），进一步压缩的方向是传输层合批或更粗的雪花推送粒度（注意：矩形合并会推高 Xorg 区域簿记成本，两得权衡，之前两次合并实验都变差了）。降到 30fps 可整体减半（`--fps` 已有）。
 - **用户配置文件 `~/.config/snowtale/config.json` 里 displays 被存成了 ["eDP-1"]**（测试残留）——真机默认只盖副屏；发版或交付前应该把它改回 all 或删掉文件。
 - 日志里偶尔出现的 `SKView: no drawables available for rendering. Skipping this frame.` 是 SpriteKit 在窗口暂时画不出来时自己跳过的一帧，两块屏上都有，不影响运行。
