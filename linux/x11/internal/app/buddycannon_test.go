@@ -87,11 +87,11 @@ type cannonHarness struct {
 	oracle *vec.Image
 	w, h   int
 
-	streakUp   []int
-	streakDown []int
-	worstUp    int
-	worstUpAt  [2]int
-	worstDown  int
+	streakUp    []int
+	streakDown  []int
+	worstUp     int
+	worstUpAt   [2]int
+	worstDown   int
 	worstDownAt [2]int
 
 	dumpDir  string
@@ -101,15 +101,15 @@ type cannonHarness struct {
 
 func newCannonHarness(s *scene.Scene, w, h int, dumpName string) *cannonHarness {
 	hg := &cannonHarness{
-		s:         s,
-		sr:        newSceneRender(w, h, PixelLayout{OB: 2, OG: 1, OR: 0, OA: 3}, false),
-		oracle:    vec.NewImage(w, h),
-		w:         w,
-		h:         h,
-		streakUp:  make([]int, w*h),
+		s:          s,
+		sr:         newSceneRender(w, h, PixelLayout{OB: 2, OG: 1, OR: 0, OA: 3}, false),
+		oracle:     vec.NewImage(w, h),
+		w:          w,
+		h:          h,
+		streakUp:   make([]int, w*h),
 		streakDown: make([]int, w*h),
-		dumpDir:   os.Getenv("SNOWTALE_DUMP_FRAMES"),
-		dumpName:  dumpName,
+		dumpDir:    os.Getenv("SNOWTALE_DUMP_FRAMES"),
+		dumpName:   dumpName,
 	}
 	return hg
 }
