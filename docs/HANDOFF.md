@@ -68,7 +68,7 @@ macOS 安装包由 GitHub 的 macOS 机器编译，本机只需要 git 和登录
 - **dbusmenu 的导线格式坑**（2026-12-15 实机踩过）：`ItemsPropertiesUpdated` 信号与 `GetGroupProperties` 返回的必须是 `a(ia{sv})`——**元组的数组**。最自然的错误是用 `[]dbus.Variant{dbus.MakeVariant(struct{...})}`（variant 的数组），gnome-shell 的 ubuntu-appindicators 在解包时抛 `TypeError: (destructured parameter) is not iterable` 并**整个菜单静默变空**——托盘图标还在，点开什么都没有，shell 日志里才有线索。同理 removed 数组必须是 `as`（空 `[]dbus.Variant` 会变 `av`）。排查顺序：journalctl --user | grep "not iterable" → gdbus 手动调 GetLayout/GetGroupProperties 对比 spec。
 - **X11 程序的用户界面**：托盘菜单（StatusNotifierItem+dbusmenu）保留核心项（暂停/显示器/设置/统计/退出）；全部设置收进 X11 配置窗口（internal/panel，纯 Go immediate-mode，x/image/font 渲染 Noto CJK——TTC 集合格式注意：sfnt 对 .ttc 的支持是最大风险点）。教训：GNOME 弹出菜单不滚动，78 项塞进去底部永远够不着——**dbusmenu 只适合 ≤15 个核心项**。
 - **X11 完整场景已接入并实机验证（2026-12-14 晚，`855f0a1`）**：双屏满 60fps，帧耗时 5-8ms，整机 CPU 增加约 +2.8%（16 核机器）；光栅经精灵缓存优化后 26ms→2.5ms/帧。剩余成本是 X 传输序列化（每帧约 730 个小 PutImage 请求），进一步压缩的方向是传输层合批或更粗的雪花推送粒度（注意：矩形合并会推高 Xorg 区域簿记成本，两得权衡，之前两次合并实验都变差了）。降到 30fps 可整体减半（`--fps` 已有）。
-- **用户配置文件 `~/.config/snowtale/config.json` 里 displays 被存成了 ["eDP-1"]**（测试残留）——真机默认只盖副屏；发版或交付前应该把它改回 all 或删掉文件。
+- **2026-12-15 午后实测（60fps、强度 130、双屏）**：app 自身约 32% 单核、Xorg 7%、gnome-shell 10%。热点构成：vec.rasterize 39%（疑似精灵缓存没有真正命中，perf 归因待仪表化验证）、copyConvert 20%（逐字节拷贝，应改 32 位字拷贝）、compositeSolid 10%。优化进行中。
 - 日志里偶尔出现的 `SKView: no drawables available for rendering. Skipping this frame.` 是 SpriteKit 在窗口暂时画不出来时自己跳过的一帧，两块屏上都有，不影响运行。
 
 ## 动这块代码之前要知道的
