@@ -312,7 +312,38 @@ func (sbs *SnowballSystem) stack(b, target *Ball) {
 func (sbs *SnowballSystem) removeDecor(base *Ball) {
 	for _, x := range sbs.StackFrom(base) {
 		x.Decor = false
+		x.DecorArms = false
 	}
+}
+
+// hitSnowman (SnowScene.swift:1206-1207): the first resting ball that
+// carries snowman decor within r + b.r + 4 of the thrown ball.
+func (sbs *SnowballSystem) hitSnowman(b *Ball, list []*Ball) *Ball {
+	for _, o := range list {
+		if o == b || o.Falling || !(o.Decor || o.DecorArms) {
+			continue
+		}
+		if math.Hypot(b.X-o.X, b.Y-o.Y) < o.R+b.R+4 {
+			return o
+		}
+	}
+	return nil
+}
+
+// hitBuddy (SnowScene.swift:1214): a buddy that is not the shooter, not
+// falling, not on a wall and past its own firing's moment of immunity.
+func (sbs *SnowballSystem) hitBuddy(b *Ball) *Buddy {
+	s := sbs.Scene
+	for _, victim := range s.Buddies.List {
+		if victim == b.Shooter || victim.Falling || victim.WallSide != 0 ||
+			s.T-victim.LastShotT <= 0.7 {
+			continue
+		}
+		if math.Abs(b.X-victim.X) < 22 && math.Abs(b.Y-(victim.Y+18)) < 26 {
+			return victim
+		}
+	}
+	return nil
 }
 
 // makeSnowman: three stacked balls become a snowman (makeSnowman); the
@@ -556,10 +587,6 @@ func (sbs *SnowballSystem) Step(dt float64) {
 			b.X += b.Vx * dt
 			b.Y += b.Vy * dt
 			b.SpeckRot -= b.Vx * dt / b.R
-			if b.Y < -2*b.R || b.X < -100 || b.X > s.Width+100 {
-				list = removeBall(list, i)
-				continue
-			}
 			if b.Vy < 0 {
 				bottom := b.Y - b.R
 				pile := s.LandingSurface(b.X, prevBottom, bottom)
@@ -567,6 +594,43 @@ func (sbs *SnowballSystem) Step(dt float64) {
 					list = sbs.land(b, pile, list, i)
 					continue
 				}
+			}
+			// Thrown balls only (SnowScene.swift:1206-1225): the cannonball
+			// collisions are checked before the out-of-bounds removal.
+			if b.Shooter != nil {
+				if hit := sbs.hitSnowman(b, list); hit != nil {
+					// 炮弹雪球砸中雪人：震散雪人并爆开雪雾
+					for _, part := range sbs.StackFrom(sbs.baseOf(hit)) {
+						part.Decor = false
+						part.DecorArms = false
+					}
+					for _, part := range sbs.StackFrom(sbs.baseOf(hit)) {
+						sbs.drop(part, pvec{s.Rnd(-120, 120), s.Rnd(90, 210)}, false, true)
+					}
+					s.Sound("thud")
+					s.Particles.Poof(b.X, b.Y, b.R, b.Vx, nil)
+					if idx := indexOf(list, b); idx >= 0 {
+						list = removeBall(list, idx)
+					}
+					continue
+				}
+				if victim := sbs.hitBuddy(b); victim != nil {
+					// 炮弹雪球打中其他卡通伙伴：惊跳冒星花！
+					victim.Vy = 200
+					victim.Falling = true
+					victim.WindowPile = nil
+					s.Particles.SpawnBurst(victim.X, victim.Y+30, false)
+					s.Sound("thud")
+					s.Particles.Poof(b.X, b.Y, b.R, b.Vx, nil)
+					if idx := indexOf(list, b); idx >= 0 {
+						list = removeBall(list, idx)
+					}
+					continue
+				}
+			}
+			if b.Y < -2*b.R || b.X < -100 || b.X > s.Width+100 {
+				list = removeBall(list, i)
+				continue
 			}
 			continue
 		}

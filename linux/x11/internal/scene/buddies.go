@@ -33,6 +33,7 @@ type Buddy struct {
 	CannonCooldown    float64
 	LastThrowT        float64
 	MigrateCooldown   float64
+	LastShotT         float64 // t when the cannon was readied (SnowScene+Buddies.swift:647)
 	Falling           bool
 	Vx, Vy            float64
 	HasParachute      bool
@@ -59,7 +60,6 @@ type Buddy struct {
 	CannonActiveUntil float64
 	TossAnimT         float64
 	WaveT             float64
-	HitT              float64
 	Hidden            bool
 	Dying             bool
 	DieT              float64
@@ -125,6 +125,7 @@ func (c *Crew) initTimers(b *Buddy) {
 	b.WallCooldown = 6
 	b.CannonCooldown = 11
 	b.LastThrowT = -10
+	b.LastShotT = -10
 	b.MigrateCooldown = 0
 }
 
@@ -145,7 +146,7 @@ func (c *Crew) makeBuddy(kind int) *Buddy {
 		CannonActiveUntil: -10,
 		TossAnimT:         -10,
 		WaveT:             -10,
-		HitT:              -10,
+		LastShotT:         -10,
 		LastTapT:          -10,
 		BornT:             s.T,
 	}
@@ -789,6 +790,7 @@ func (c *Crew) maybeStartCannon(b *Buddy) {
 	b.CannonCooldown = s.Rnd(16, 26)
 	b.Action = "idle"
 	b.Timer = 2.8
+	b.LastShotT = s.T // fireSnowballCannon sets lastShotT as the cannon appears
 	cx := b.X + b.Dir*26
 	rawDx := math.Max(60, math.Abs(tgt.x-cx))
 	rawDy := tgt.y - (b.Y + 16)
@@ -1110,22 +1112,8 @@ func (c *Crew) scanInteractions(b *Buddy, surf buddySurface) {
 	// Santa's gifts (Appendix A).
 	c.scanGifts(b, surf)
 
-	// Hit by a cannon ball (SnowScene.swift:1214-1219).
-	if t-b.HitT > 0.7 {
-		for _, ball := range s.Balls.List {
-			if ball.Shooter == nil || ball.Shooter == b || !ball.Falling {
-				continue
-			}
-			if math.Abs(ball.X-b.X) < 22 && math.Abs(ball.Y-(b.Y+18)) < 26 {
-				b.HitT = t
-				b.Vy = 200
-				b.Falling = true
-				b.WindowPile = nil
-				c.whiteBurst(b.X, b.Y+18)
-				break
-			}
-		}
-	}
+	// Hit by a cannon ball: the ball stepping does it
+	// (SnowScene.swift:1214-1219, SnowballSystem.hitBuddy).
 }
 
 // buildSnowman (§7, lines 1524-1552).
