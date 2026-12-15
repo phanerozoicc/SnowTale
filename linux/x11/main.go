@@ -292,8 +292,7 @@ func printUsage(w io.Writer) {
   snowtale --list-displays
   pkill -USR1 snowtale                  # 暂停 / 继续
 
-Wayland（Ubuntu 22.04 的默认会话）下这个程序盖不住原生窗口：请使用 GNOME Shell
-扩展 SnowTale@phanerozoicc（*.deb 已装到系统目录，重新登录后 gnome-extensions enable；
-zip 装到用户目录的见 linux/README.md），或在登录界面选择 "Ubuntu on Xorg"。
+Wayland（Ubuntu 22.04 的默认会话）下这个程序盖不住原生窗口（Wayland 协议不允许
+应用级覆盖层，没有对应的实现方式）：请在登录界面选择 "Ubuntu on Xorg"（或其他 X11 会话）。
 `, Version, config.MinIntensity, config.MaxIntensity)
 }

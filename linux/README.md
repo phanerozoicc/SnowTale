@@ -1,98 +1,28 @@
 # SnowTale for Linux
 
-Ubuntu 22.04 有两个版本，按登录的会话选一个：
+SnowTale 的 Linux 版是一个 X11 独立程序（Go 编写、静态编译、零依赖的单文件），功能与 macOS 版对齐的完整桌面场景：雪花在窗口顶边与桌面堆积、6 位圣诞桌面伙伴（全机一队、跨屏串门、果冻拖拽、雪球大炮）、滚雪球堆雪人、4 款涂装铲雪车、圣诞老人雪橇撒礼物、圣诞树彩灯、顶栏托盘图标与图形设置面板、音效与 5 首 Opus 圣诞配乐。
 
-| | GNOME Shell 扩展 | X11 独立程序 |
-| :--- | :--- | :--- |
-| 适用 | GNOME 42 桌面（Ubuntu 22.04 的默认桌面），Wayland 和 Xorg 会话 | Xorg 会话（登录界面选 “Ubuntu on Xorg”）以及其他 X11 桌面 |
-| 场景 | 只有雪花与窗顶积雪 | **完整场景**（与 macOS 版对齐）：伙伴团、雪人雪球、铲雪车、圣诞老人、圣诞树彩灯、串门 |
-| 界面 | 顶栏菜单 + 偏好设置窗口 | 顶栏托盘菜单 + 图形设置面板（强度/大小/风力滑块、全套开关、统计） |
-| 选择显示器 | 顶栏菜单或偏好设置里逐个勾选 | 托盘「设置…」面板里逐屏开关，或 `--displays` 参数 |
-| 声音 | 音效与内置圣诞音乐（GStreamer） | 音效与内置圣诞音乐（pw-play/paplay/aplay，默认关闭，设置面板或配置里的 `sound`、`music`、`soundVolume`） |
-| 真机建议 | **只建议 Wayland 会话用**；Xorg+NVIDIA 下不可用（见下文） | **Xorg 会话用这个** |
-| 安装 | `.deb` 安装包（见下一节），或 `linux/gnome-extension/install.sh` 从源码安装 | `.deb` 安装包（见下一节），或 `go build` |
+**只支持 Xorg 会话**（登录界面选 "Ubuntu on Xorg"，或其他 X11 桌面）。**Wayland 没有也不可能有对应版本**：Wayland 协议设计上不允许应用程序在其他窗口之上绘制覆盖层（GNOME 也不实现 layer-shell 协议），这不是"还没做"，是架构上做不到。曾经有一个 GNOME Shell 扩展版本（只有雪花，没有场景）：它在 Xorg+NVIDIA 下因合成器路径不可用（单核 95%），在 Wayland 上从未经过真机验证，且功能永远只能是残缺的子集（扩展运行在合成器进程内，重场景等于拖累整个桌面）——v1.7.1 之后已从项目中移除。
 
-X11 程序在真机验证过（2026-12-14/15，Ubuntu 24.04、Xorg + NVIDIA 专有驱动、双显示器）：完整场景、托盘、设置面板、拖拽交互、跨屏串门全部实机验证；性能实测 60fps 双屏时程序约占一个核的 12–18%（Xorg 与合成器另有各 5–10%，是合成器路径的固有成本）。GNOME 扩展只在容器里验证过（GNOME Shell 42.9）。真机结论：
-
-- **Xorg 会话请用 X11 独立程序。** GNOME 扩展在 Xorg + NVIDIA 下不可用：gnome-shell 的合成路径对全屏透明动画叠加层没有优化空间，实测单核占用 95%（原版渲染）或屏幕闪烁 + 崩溃（优化渲染）。这不是暂时的 bug，是这条技术路线的结构性限制。
-- KDE 等其他桌面的 Wayland 会话不支持。
+真机验证（2026-12-14/15，Ubuntu 24.04、Xorg + NVIDIA 专有驱动、双显示器）：完整场景、托盘、设置面板、拖拽交互、跨屏串门全部实机验证；性能实测 60fps 双屏时程序约占一个核的 12–18%（Xorg 与合成器另有各 5–10%，是合成器路径的固有成本）。
 
 ## 安装包
 
-[Releases](https://github.com/phanerozoicc/SnowTale/releases) 里有 GitHub Actions 构建的安装包，两个版本装在同一个包里：
-
-| 文件 | 内容 |
-| :--- | :--- |
-| `snowtale_<版本>_amd64.deb`、`snowtale_<版本>_arm64.deb` | `/usr/bin/snowtale`（X11 独立程序）和系统级的 GNOME 扩展 `/usr/share/gnome-shell/extensions/SnowTale@phanerozoicc` |
-| `SnowTale@phanerozoicc.zip` | 只装 GNOME 扩展时用：`gnome-extensions install SnowTale@phanerozoicc.zip` |
+[Releases](https://github.com/phanerozoicc/SnowTale/releases) 里有 GitHub Actions 构建的安装包：`snowtale_<版本>_amd64.deb`、`snowtale_<版本>_arm64.deb`。
 
 ```bash
 sudo apt install ./snowtale_<版本>_amd64.deb
 ```
 
-- **GNOME 会话**：注销并重新登录，然后执行 `gnome-extensions enable SnowTale@phanerozoicc`（见下面「安装」一节的说明）。
-- **X11 会话**：直接运行 `snowtale`；想登录后自动开始，把它加进桌面的自启动项。
-- 卸载：`sudo apt remove snowtale`；X11 版的用户设置 `~/.config/snowtale/config.json` 不在包里，需要的话手动删除。
+- 运行 `snowtale`，或在应用菜单/启动台里点「SnowTale 雪花」；顶栏出现雪花托盘图标，「设置…」打开完整的图形设置面板，登录自启在面板里一键开关。
+- 卸载：`sudo apt remove snowtale`；用户设置 `~/.config/snowtale/config.json` 不在包里，需要的话手动删除。
 
-自己构建安装包：`bash linux/scripts/build-deb.sh`（需要 Go、`make`、`zip`、`libglib2.0-bin`、`gettext` 和 `dpkg-deb`），产物在 `dist/`。
+自己构建安装包：`bash linux/scripts/build-deb.sh`（需要 Go 和 `dpkg-deb`），产物在 `dist/`。
 
-## GNOME Shell 扩展
+## 运行原理与构建
 
-### 安装
+在每个选中的显示器上放一层置顶、不挡鼠标的 ARGB 窗口（无合成器时退回 XShape 轮廓模式），场景在其中绘制；输入区域动态裁剪，只有伙伴和雪球附近拦截鼠标（用于拖拽），其余位置点击穿透。
 
-```bash
-cd linux/gnome-extension
-./install.sh                # 构建、安装并启用
-./install.sh --uninstall    # 禁用并删除
-```
-
-需要 `make`、`zip`、`glib-compile-schemas`（软件包 `libglib2.0-bin`）、`msgfmt`（`gettext`）和 `gnome-extensions`（`gnome-shell`），Ubuntu 桌面默认都有，缺哪个脚本会提示。
-
-- **Wayland 会话**：安装或升级后必须注销并重新登录才生效。重新登录后顶栏还没有雪花图标的话，执行 `gnome-extensions enable SnowTale@phanerozoicc`。
-- **Xorg 会话**：按 `Alt+F2`，输入 `r` 回车（或重新登录）。
-
-### 使用
-
-点击顶栏的雪花图标：
-
-- **正在下雪**：开关。
-- **显示器**：「全部显示器」，或逐个勾选。选择会被记住；列出的接口一个都没有接上时（比如换了扩展坞）自动改回全部显示器。
-- **偏好设置…**：雪量、雪花大小、风力、飘摆、帧率、是否显示顶栏图标、是否盖在全屏窗口上，以及显示器勾选。快捷键 `gsettings` 也可以改，键都在 `org.gnome.shell.extensions.snowtale` 下：
-
-```bash
-gsettings --schemadir ~/.local/share/gnome-shell/extensions/SnowTale@phanerozoicc/schemas \
-    set org.gnome.shell.extensions.snowtale intensity 60
-```
-
-| 键 | 取值 | 默认 |
-| :--- | :--- | :--- |
-| `enabled` | 开关 | `true` |
-| `intensity` | 0–100（雪量） | 40 |
-| `flake-scale` | 55–165（雪花大小，%） | 100 |
-| `wind` | −100–100 | 0 |
-| `sway` | 0–200（飘摆，%） | 100 |
-| `fps` | 10–120 | 60 |
-| `monitors` | `all`（全部）、`''`（都不选）或逗号分隔的接口名（如 `'DP-1,HDMI-A-1'`） | `'all'` |
-| `over-fullscreen` | 是否盖在全屏窗口上 | `false` |
-| `show-indicator` | 是否在顶栏显示雪花图标 | `true` |
-
-雪花盖在普通窗口上，在全屏窗口、概览（Activities）和锁屏界面下方；顶栏图标可以在偏好设置里隐藏。
-
-### 开发与验证
-
-```bash
-cd linux/gnome-extension
-make check                              # 设置 schema 检查 + gjs 单元测试
-make zip                                # 构建 _build/SnowTale@phanerozoicc.zip
-make preview                            # 渲染一张预览图到 /tmp/snowtale-preview.png
-scripts/verify-in-docker.sh             # 在 Ubuntu 22.04 容器里起一个嵌套的 GNOME Shell 做端到端验证
-```
-
-只支持 GNOME Shell 42（`metadata.json` 的 `shell-version`）。端到端验证是在 X11 会话的嵌套 Shell 里做的，Wayland 会话没有验证过。容器里造不出两块显示器，所以逐个勾选显示器（哪些显示器下雪、选择怎么保存）只有单元测试覆盖；端到端验证的是单显示器下的菜单和设置。
-
-## X11 版
-
-一个不依赖任何库的静态可执行文件，在每个选中的显示器上放一层置顶、不挡鼠标的窗口，在上面画出与 macOS 版功能对齐的完整桌面场景：雪花在窗口顶边与桌面堆积、桌面伙伴走动串门打雪仗堆雪人、铲雪车定期清扫、圣诞老人雪橇撒礼物、圣诞树彩灯。有合成器时雪花带透明边缘；没有合成器时自动改用 XShape 轮廓模式（雪花不透明，其余完全透明）。托盘菜单点开「设置…」有完整的图形设置面板（自绘 X11 窗口）：滑块调雪量/雪片/风力，开关控制铲雪车、伙伴、串门、音效、音乐、开机自启，动作按钮立即铲雪/摇落积雪/暴雪爆发/堆个雪人，底部实时统计显示。
 
 ### 构建与运行
 
@@ -139,7 +69,7 @@ kill -TERM <PID>   # 退出
 
 ### 注意
 
-- **不支持 Wayland。** 在 Wayland 会话里会直接退出并说明原因，请改用上面的 GNOME Shell 扩展，或登录 Xorg 会话。加上 `--force` 可以强行运行，但雪花只能盖住 Xwayland 窗口。
+- **不支持 Wayland**（见页首的说明）。在 Wayland 会话里会直接退出并说明原因。加上 `--force` 可以强行运行，但雪花只能盖住 Xwayland 窗口。
 - 显示器选择按**序号**保存；显示器的顺序变了，可能选到另一块，用 `--displays` 重新指定一次即可。
 - 同一时间只运行一个实例，第二个会直接退出。
 - 合成效果只在 xcompmgr 1.1.8 + Xvfb 上验证过。
@@ -163,19 +93,16 @@ linux/
 ├── README.md
 ├── scripts/
 │   └── build-deb.sh            构建 .deb 安装包（CI 也用它）
-├── gnome-extension/          GNOME Shell 扩展
-│   ├── SnowTale@phanerozoicc/   extension.js、prefs.js、simulation.js、renderer.js、monitorsel.js、schemas/、icons/
-│   ├── po/                       中文翻译
-│   ├── tests/                    gjs 单元测试和预览渲染
-│   ├── install.sh
-│   ├── Makefile
-│   └── scripts/                  verify-in-docker.sh（端到端验证）
-└── x11/                      X11 版
+├── music/                      5 首 CC-BY 4.0 圣诞曲的 Opus 转码
+└── x11/                      X11 程序（全部功能所在）
     ├── main.go                命令行入口
     ├── internal/app/          主循环、每个显示器的覆盖窗口、背景快照、像素传输
     ├── internal/audio/        音效合成与音乐播放（调用 pw-play/paplay/aplay）
     ├── internal/x11/          X 协议连接与所需扩展（Shape、MIT-SHM、RANDR、Composite）
-    ├── internal/snow/         雪花模拟与渲染
+    ├── internal/scene/        场景库：伙伴、雪人雪球、积雪、铲雪车、圣诞老人、粒子、损伤追踪
+    ├── internal/panel/        图形设置面板（自绘 X11 窗口，内嵌中文字体子集）
+    ├── internal/tray/         StatusNotifierItem 托盘与 dbusmenu 菜单
+    ├── internal/winlist/      窗口枚举（遮挡与窗顶积雪的输入）
     ├── internal/config/       配置文件
     ├── internal/display/      显示器枚举与选择
     └── scripts/               verify-in-docker.sh、verify/（容器内验证程序）

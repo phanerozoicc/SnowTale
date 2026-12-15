@@ -8,7 +8,7 @@
 - **Linux 版经历了一次大改和一次真机事故，目前的状态**：
   - GNOME 扩展**功能已全**（伙伴团、串门、雪人、礼物、窗口积雪、macOS 风格菜单、偏好设置），192 项单元测试通过；
   - 但在**真机（Xorg + NVIDIA 专有驱动）上不可用**：原版渲染（单块全屏 cairo 画布）让 gnome-shell 占掉一个核的 95%；重写成“场景小 actor + 雪花 Clutter.Content 批量绘制 + 逐雪花裁剪损伤”后 CPU 降了，却出现**屏幕闪烁**和**一次 native 段错误**（`add_rectangles` 栈帧，嵌套 shell 里无法复现）。结论：Xorg+NVIDIA 下，shell 合成器路径对全屏透明动画叠加层没有优化空间。
-  - **决策（用户拍板）：Xorg 走 X11 独立程序路线**。X11 程序架构本来就对（XShape 精确覆盖雪的范围、SHM 只推脏矩形，合成成本与雪的面积成正比）；把已移植完成的 Go 场景库（`linux/x11/internal/scene/`，测试全绿、**尚未接线**）接进去。GNOME 扩展留给 Wayland 会话，Xorg 用户文档要写明用 X11 程序。
+  - **决策（用户拍板）：Xorg 走 X11 独立程序路线**。X11 程序架构本来就对（XShape 精确覆盖雪的范围、SHM 只推脏矩形，合成成本与雪的面积成正比）；把已移植完成的 Go 场景库（`linux/x11/internal/scene/`，测试全绿、**尚未接线**）接进去。**GNOME 扩展已于 2026-12-15 晚从项目中删除**（用户拍板）：它在 Xorg+NVIDIA 不可用、在 Wayland 上从未真机验证、且功能永远只能是残缺子集（合成器进程内的场景承载力有硬上限）——未经真机验证的软件发给用户比不支持更伤项目。Wayland 因此没有版本（架构上也不可能有：协议不允许应用级覆盖层）。
   - 用户机器上扩展现在处于禁用状态。
 
 ### 真机验证确认过的（GNOME 扩展，崩溃发生前）
@@ -50,7 +50,7 @@
 
 - **横排双屏没在真机上试过。**“从侧边走到另一块屏”只在两台显示器左右相邻时发生。手头这台 Mac 的两块屏上下排列，所以这条路径只经过代码审阅。
 - **CI 覆盖不到多显示器。** GitHub 的 macOS 机器只有一块 1024×768 的显示器，CI 里也只跑冒烟测试；遮挡、全屏、串门、伙伴团四套只在 Mac 本地跑过。可以把其中不依赖真实双屏的部分接进 CI。
-- **Linux 版正转向 X11 独立程序承载完整场景。** 场景库（buddies、snowballs、piles、festive、particles 的 Go 移植，`linux/x11/internal/scene/`，测试全绿）已完成但尚未接入 app；接入工作分三块：窗口枚举（winlist）、渲染接线、交互输入。GNOME 扩展保留给 Wayland；其在 Xorg+NVIDIA 的渲染事故见上面「教训」。
+- **Linux 版正转向 X11 独立程序承载完整场景。** 场景库（buddies、snowballs、piles、festive、particles 的 Go 移植，`linux/x11/internal/scene/`，测试全绿）已完成但尚未接入 app；接入工作分三块：窗口枚举（winlist）、渲染接线、交互输入。GNOME 扩展已删除（见上）；其在 Xorg+NVIDIA 的渲染事故见上面「教训」。
 - **dbusmenu 的导线格式坑**（2026-12-15 实机踩过）：`ItemsPropertiesUpdated` 信号与 `GetGroupProperties` 返回的必须是 `a(ia{sv})`——**元组的数组**。最自然的错误是用 `[]dbus.Variant{dbus.MakeVariant(struct{...})}`（variant 的数组），gnome-shell 的 ubuntu-appindicators 在解包时抛 `TypeError: (destructured parameter) is not iterable` 并**整个菜单静默变空**——托盘图标还在，点开什么都没有，shell 日志里才有线索。同理 removed 数组必须是 `as`（空 `[]dbus.Variant` 会变 `av`）。排查顺序：journalctl --user | grep "not iterable" → gdbus 手动调 GetLayout/GetGroupProperties 对比 spec。
 - **X11 程序的用户界面**：托盘菜单（StatusNotifierItem+dbusmenu）保留核心项（暂停/显示器/设置/统计/退出）；全部设置收进 X11 配置窗口（internal/panel，纯 Go immediate-mode，x/image/font 渲染 Noto CJK——TTC 集合格式注意：sfnt 对 .ttc 的支持是最大风险点）。教训：GNOME 弹出菜单不滚动，78 项塞进去底部永远够不着——**dbusmenu 只适合 ≤15 个核心项**。
 - **X11 完整场景已接入并实机验证（2026-12-14 晚，`855f0a1`）**：双屏满 60fps，帧耗时 5-8ms，整机 CPU 增加约 +2.8%（16 核机器）；光栅经精灵缓存优化后 26ms→2.5ms/帧。剩余成本是 X 传输序列化（每帧约 730 个小 PutImage 请求），进一步压缩的方向是传输层合批或更粗的雪花推送粒度（注意：矩形合并会推高 Xorg 区域簿记成本，两得权衡，之前两次合并实验都变差了）。降到 30fps 可整体减半（`--fps` 已有）。

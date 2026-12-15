@@ -2,8 +2,7 @@
 # linux.yml 各构建一次安装包，再把它们汇总成一个 Release：
 #
 #   SnowTale-<版本>.dmg                       macOS 13.0+，Apple Silicon + Intel
-#   snowtale_<版本>_amd64.deb、_arm64.deb     Ubuntu 22.04：X11 程序 + 系统级 GNOME 扩展
-#   SnowTale@phanerozoicc.zip（45+）、-gnome42.zip   只要 GNOME 扩展时用
+#   snowtale_<版本>_amd64.deb、_arm64.deb     Ubuntu 22.04：X11 独立程序（Xorg 会话）
 #   SHA256SUMS
 #
 # Release 默认是草稿：到仓库的 Releases 页面看过之后点 Publish release。想改成直接发布，
@@ -43,7 +42,7 @@ jobs:
         run: |
           bash dev/check-versions.sh "${GITHUB_REF_NAME#v}"
           (cd dist && sha256sum -c --ignore-missing SHA256SUMS)
-          (cd dist && rm SHA256SUMS && sha256sum *.dmg *.deb *.zip > SHA256SUMS && cat SHA256SUMS)
+          (cd dist && rm SHA256SUMS && sha256sum *.dmg *.deb > SHA256SUMS && cat SHA256SUMS)
 
       - name: 写 Release 说明
         run: |
@@ -65,7 +64,6 @@ jobs:
           - 🖥 **顶栏托盘图标 + 图形设置面板**：雪花图标常驻顶栏（暂停/恢复、显示器开关、统计、退出），点「设置…」打开完整设置窗口——强度、雪片大小、风力、铲雪车、伙伴、串门、屏保、开机自启全部图形化可调（感谢 ubuntu-appindicators）。
           - 🔔 **音效与音乐**（默认关）：圣诞老人经过的铃铛与钟琴、雪球落地的闷响、堆成雪人、礼物落地；5 首圣诞 Opus 配乐循环（Kevin MacLeod，CC BY 4.0）。配置文件里 \`sound\` / \`music\` 打开。
           - 实机验证（Xorg + NVIDIA，双屏）：满帧运行，桌面不卡。
-          - ⚠️ **Xorg 会话请用 X11 程序，不要用 GNOME 扩展**：扩展在 Xorg + NVIDIA 专有 驱动下不可用（CPU 占满单核）。GNOME 扩展只建议 Wayland 会话使用。
 
           ### macOS 13.0+
           - \`SnowTale-$VERSION.dmg\`（Apple Silicon + Intel 通用）：打开后把 SnowTale.app 拖进「应用程序」。
@@ -73,9 +71,7 @@ jobs:
           - 在 ❄︎ 面板底部的「🖥 显示器」卡片里勾选在哪些显示器上下雪；声音默认关闭。
 
           ### Linux（Ubuntu 22.04、24.04）
-          - \`sudo apt install ./snowtale_${VERSION}_amd64.deb\`（arm64 机器用 \`_arm64.deb\`）。**Xorg 会话**：直接运行 \`snowtale\`（加进自启动项可登录后自动开始）；**Wayland 会话**：重新登录后执行 \`gnome-extensions enable SnowTale@phanerozoicc\`。
-          - GNOME 扩展支持 GNOME Shell 42（Ubuntu 22.04）和 45 及以后（Ubuntu 24.04 的 46 等）；安装包按机器上的 GNOME Shell 自动选对的那一个。
-          - 只装 GNOME 扩展：GNOME 45 及以后 \`gnome-extensions install SnowTale@phanerozoicc.zip\`；GNOME 42 先把 \`SnowTale@phanerozoicc-gnome42.zip\` 改名为 \`SnowTale@phanerozoicc.zip\` 再装，或者用 .deb。
+          - \`sudo apt install ./snowtale_${VERSION}_amd64.deb\`（arm64 机器用 \`_arm64.deb\`）。运行 \`snowtale\` 或在应用菜单里点「SnowTale 雪花」；**只支持 Xorg 会话**（Wayland 协议不允许应用级覆盖层，无对应版本）。
           - 说明见 [linux/README.md](https://github.com/phanerozoicc/SnowTale/blob/$GITHUB_REF_NAME/linux/README.md)。
 
           校验值见 \`SHA256SUMS\`。基于上游 [zeyu-snowtale/SnowTale](https://github.com/zeyu-snowtale/SnowTale)，感谢原作者 Shi Yike。

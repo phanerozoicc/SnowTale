@@ -403,7 +403,7 @@ func checkWayland(c *x11.Conn, force bool) error {
 	}
 	const advice = "\n" +
 		"  独立的 X11 覆盖层只能画在 Xwayland（X11 窗口）之上，盖不住 Wayland 原生窗口和桌面。\n" +
-		"  · GNOME 桌面请改用附带的 GNOME Shell 扩展（linux/gnome-extension）；\n" +
+		"  · Wayland 协议不允许应用级覆盖层，这个项目没有 Wayland 版本；\n" +
 		"  · 或者在登录界面选择 \"Ubuntu on Xorg\"（或其他 X11 会话）；\n" +
 		"  · 只想给 X11 窗口加雪花，可以加上 --force 参数。"
 	if force {
