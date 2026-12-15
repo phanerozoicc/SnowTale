@@ -18,7 +18,7 @@
 
 ## ⚠️ 测试说明
 
-安装包由 GitHub Actions 从源码构建（`.github/workflows/`），不依赖某台个人电脑：macOS 版在 GitHub 的 macOS 26 runner 上构建并跑多显示器冒烟测试，Linux 版在 Ubuntu 22.04 的容器里验证，并在 Ubuntu 24.04 的 GNOME Shell 46 里加载扩展检查。
+安装包由 GitHub Actions 从源码构建（`.github/workflows/`），不依赖某台个人电脑：macOS 版在 GitHub 的 macOS 15 runner 上构建并跑多显示器冒烟测试，Linux 版在 Ubuntu 22.04 的容器里验证，并在 Ubuntu 24.04 的 GNOME Shell 46 里加载扩展检查。
 
 多显示器支持另在 macOS 27.2（Apple Silicon，内置显示器 + 外接显示器）上测试。Linux 版只在 Ubuntu 22.04 的容器里测试过（GNOME Shell 42.9、Xvfb），**还没有在真实机器上运行过**；其他机型 / 系统版本未经过测试。
 
