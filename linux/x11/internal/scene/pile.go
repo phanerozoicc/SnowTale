@@ -66,6 +66,11 @@ type Pile struct {
 	bdirty []uint64
 	bw     int // bitmap generation: N, MaxH it was rendered for
 	bmaxH  float64
+
+	// bmpCells counts the bitmap pixels the last updateBitmap pass
+	// re-rendered — the frame cost of the incremental cache, for tests
+	// and profiling.
+	bmpCells int
 }
 
 // NewPile creates a pile strip. allowMoundGrowth: only the ground grows
@@ -105,6 +110,13 @@ func qHeight(h float32) int16 {
 // same invalidation — it is keyed on exactly what the eye can see:
 // sub-pixel drifts the damage tracker does not report never reach the
 // screen either, so they must not invalidate the bitmap.
+//
+// The rendered profile interpolates between neighbouring column centres,
+// so a visible change in column c repaints the snow of c-1 and c+1 too:
+// the damage range and the bitmap's dirty set both spread one column to
+// each side. Without the spread the neighbour's half of the slope keeps
+// its pre-change pixels — the vertical seam stripes of the tiled
+// re-render, baked permanently once the snow stops moving.
 func (p *Pile) note(c int) {
 	if c < 0 || c >= p.N || len(p.qh) != p.N {
 		return
@@ -116,18 +128,27 @@ func (p *Pile) note(c int) {
 	if q == p.qh[c] {
 		return
 	}
-	p.bdirty[c/64] |= 1 << uint(c%64)
 	p.qh[c] = q
 	p.touched = true
+	d0, d1 := c-1, c+2
+	if d0 < 0 {
+		d0 = 0
+	}
+	if d1 > p.N {
+		d1 = p.N
+	}
+	for n := d0; n < d1; n++ {
+		p.bdirty[n/64] |= 1 << uint(n%64)
+	}
 	if p.dc0 < 0 {
-		p.dc0, p.dc1 = c, c+1
+		p.dc0, p.dc1 = d0, d1
 		return
 	}
-	if c < p.dc0 {
-		p.dc0 = c
+	if d0 < p.dc0 {
+		p.dc0 = d0
 	}
-	if c+1 > p.dc1 {
-		p.dc1 = c + 1
+	if d1 > p.dc1 {
+		p.dc1 = d1
 	}
 }
 
@@ -465,8 +486,10 @@ const pileBmpScale = 1.0
 func (p *Pile) updateBitmap() {
 	full := p.bmp == nil || p.bw != p.N || p.bmaxH != p.MaxH
 	if !full && p.bdirtyZero() {
+		p.bmpCells = 0
 		return
 	}
+	p.bmpCells = 0
 	// Bitmap height: the deepest the snow can stand plus the shade offset
 	// below and the rim glow above.
 	height := p.MaxH + 8
@@ -559,6 +582,7 @@ func (p *Pile) renderStrip(c0, c1, wpx, hpx int) {
 	if px1 <= px0 {
 		return
 	}
+	p.bmpCells += (px1 - px0) * hpx
 	sub := p.bmp.Sub(px0, 0, px1, hpx)
 	sub.Clear()
 	bcr := p.bmpCtx
@@ -570,12 +594,20 @@ func (p *Pile) renderStrip(c0, c1, wpx, hpx int) {
 	bcr.Translate(-float64(px0)/pileBmpScale, 4)
 	bcr.ClipRect(vec.Rect{X1: px1 - px0, Y1: hpx})
 	// Only the strip's columns are rebuilt; the rasterizer's clip keeps
-	// the seam exact.
-	ac0 := c0 - 1
+	// the seam exact. The art window reaches two columns past the strip
+	// on both sides: the body path closes every snow run with a ramp to
+	// the base line and the rim stroke caps its ends, so a window that
+	// ends inside the painted span would draw that fake end-of-run art
+	// where the full strip interpolates — a permanent notch exactly one
+	// column wide wherever a cluster edge once fell. Two columns out,
+	// every path node and stroke cap that can reach a painted pixel is
+	// part of the window, and the truncation art lands in the clipped
+	// margin.
+	ac0 := c0 - 2
 	if ac0 < 0 {
 		ac0 = 0
 	}
-	ac1 := c1 + 1
+	ac1 := c1 + 2
 	if ac1 >= p.N {
 		ac1 = p.N - 1
 	}
