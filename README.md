@@ -8,11 +8,11 @@
 ![macOS 构建](https://github.com/phanerozoicc/SnowTale/actions/workflows/macos.yml/badge.svg)
 ![Linux 构建](https://github.com/phanerozoicc/SnowTale/actions/workflows/linux.yml/badge.svg)
 
-为你的 Mac 桌面带来一场温暖、可交互、全年无休的冬日圣诞大雪。
+为你的桌面带来一场温暖、可交互、全年无休的冬日圣诞大雪——**macOS 13+ 和 Linux（Ubuntu 22.04 / 24.04）双平台**。
 
-无需复杂配置——雪花在所有应用与全屏窗口上方轻盈飘落、在窗口顶部与程序坞（Dock）上缓缓堆积；你可以用手滚雪球、堆雪人、抛甩可爱的圣诞桌面伙伴，看圣诞老人乘驯鹿雪橇飞过夜空撒下礼物，再看 4 款不同涂装的铲雪车驶过屏幕将积雪与悬崖边缘清理干净。
+无需复杂配置——雪花在所有应用与全屏窗口上方轻盈飘落、在窗口顶部与程序坞（Dock）上缓缓堆积；你可以用手滚雪球、堆雪人、抛甩可爱的圣诞桌面伙伴，看圣诞老人乘驯鹿雪橇飞过夜空撒下礼物，再看 4 款不同涂装的铲雪车驶过屏幕将积雪与悬崖边缘清理干净。macOS 版与 Linux 版（X11 程序）的桌面场景功能完全对齐。
 
-本仓库是 [zeyu-snowtale/SnowTale](https://github.com/zeyu-snowtale/SnowTale) 的 fork，在上游基础上增加了 **macOS 多显示器支持**（可选择在哪些显示器上下雪）并新增 **Linux 版（Ubuntu 22.04 / 24.04）**。Linux 版的安装与使用见 [linux/README.md](linux/README.md)。
+本仓库是 [zeyu-snowtale/SnowTale](https://github.com/zeyu-snowtale/SnowTale) 的 fork，在上游基础上增加了 **macOS 多显示器支持**（可选择在哪些显示器上下雪）并新增 **Linux 版（Ubuntu 22.04 / 24.04）**——含与 macOS 版功能对齐的完整桌面场景（X11 独立程序）和 GNOME Shell 扩展。Linux 版的详细安装与使用见 [linux/README.md](linux/README.md)。
 
 ---
 
@@ -20,7 +20,7 @@
 
 安装包由 GitHub Actions 从源码构建（`.github/workflows/`），不依赖某台个人电脑：macOS 版在 GitHub 的 macOS 15 runner 上构建并跑多显示器冒烟测试，Linux 版在 Ubuntu 22.04 的容器里验证，并在 Ubuntu 24.04 的 GNOME Shell 46 里加载扩展检查。
 
-多显示器支持另在 macOS 27.2（Apple Silicon，内置显示器 + 外接显示器）上测试。Linux 版只在 Ubuntu 22.04 的容器里测试过（GNOME Shell 42.9、Xvfb），**还没有在真实机器上运行过**；其他机型 / 系统版本未经过测试。
+多显示器支持另在 macOS 27.2（Apple Silicon，内置显示器 + 外接显示器）上测试。Linux 的 X11 程序除容器验证外在**真实机器**上测试过（Ubuntu 24.04、Xorg + NVIDIA 专有驱动、双显示器）：完整场景、托盘菜单、设置面板、性能占用均实机验证（60fps 双屏时程序约占一个核的 12–18%）；GNOME 扩展**只建议 Wayland 会话使用**（Xorg+NVIDIA 下合成路径的结构性限制，见 [linux/README.md](linux/README.md)）。其他机型 / 系统版本未经过测试。
 
 ---
 
@@ -52,11 +52,29 @@
   - 高空飞过的圣诞老人与 4 只驯鹿雪橇伴随钟琴与雪橇金铃和弦音效，沿途抛撒圣诞礼物。**音效默认关闭**，可在「圣诞伙伴与装饰」卡片的「🔔 音效」开关里打开。
   - 内置**圣诞八音盒**（5 首正版 CC-BY 4.0 原声圣诞曲目，支持导入本地 MP3 / M4A / WAV）与**温馨圣诞木屋实景屏保**。音乐**默认不播放**，只在音乐盒里点击时才播放。
 
+- **Linux：X11 独立程序（功能与 macOS 版对齐）**
+  - 同样的完整桌面场景：三层景深飘雪、窗顶/地面积雪、6 位圣诞伙伴团（全机一队、跨屏串门、果冻拖拽、雪球大炮）、滚雪球堆雪人、4 款涂装铲雪车、圣诞老人雪橇与礼物、圣诞树彩灯、暴雪爆发。
+  - **顶栏托盘图标 + 图形设置面板**（纯 Go 自绘 X11 窗口，无任何系统依赖）：暂停/恢复、显示器逐屏开关、雪量/雪片/风力滑块、铲雪车与伙伴全套参数、音效音乐、开机自启、今日统计，全部即改即生效。
+  - 音效与 5 首 Opus 圣诞配乐（默认关闭，面板或配置里打开）；多显示器逐屏独立下雪；点击穿透；键鼠空闲自动暂停；单实例。
+  - 静态编译零依赖单文件，Xorg 会话直接用；不支持 Wayland（Wayland 请用 GNOME 扩展）。
+
 ---
 
 ## 📦 下载与安装
 
-### 方式一：直接下载 DMG 安装包
+### Linux（Ubuntu 22.04 / 24.04）
+
+从 [Releases](https://github.com/phanerozoicc/SnowTale/releases) 下载 `snowtale_<版本>_amd64.deb`（或 arm64）：
+
+```bash
+sudo apt install ./snowtale_<版本>_amd64.deb
+```
+
+- **Xorg 会话**（推荐完整体验）：运行 `snowtale`，或在应用菜单/启动台里点「SnowTale 雪花」。顶栏出现雪花托盘图标，点开可暂停/恢复、开关显示器、查看统计；「设置…」打开完整的图形设置面板。登录自启在面板里一键开关。
+- **GNOME Wayland 会话**：用包内的 GNOME Shell 扩展，注销重登后 `gnome-extensions enable SnowTale@phanerozoicc`（只有雪花和窗顶积雪，没有桌面场景）。
+- 卸载：`sudo apt remove snowtale`；用户设置 `~/.config/snowtale/config.json` 需要的话手动删除。详见 [linux/README.md](linux/README.md)。
+
+### macOS 方式一：直接下载 DMG 安装包
 
 适用系统：**macOS 13.0 (Ventura) 及以上**（原生支持 **Apple Silicon M 系列**与 **Intel Mac** 通用二进制）。
 
@@ -88,7 +106,7 @@ rm -f ~/Library/Preferences/com.snowtale.desktop.plist
 rm -f ~/Library/LaunchAgents/com.snowtale.desktop.plist
 ```
 
-### 方式二：从源码编译构建
+### macOS 方式二：从源码编译构建
 
 需要先安装 Apple 官方命令行工具（`xcode-select --install`）：
 
